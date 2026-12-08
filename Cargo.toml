@@ -1,6 +1,8 @@
 [package]
-name = "mmio"
-version = "0.0.1"
+# "mmio" on crates.io is an unrelated crate, so the package is mm-io; the library keeps the name
+# mmio, so tools write `mmio::provenance!()` after `mm-io = "0.1"` in their Cargo.toml.
+name = "mm-io"
+version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
 description = "Shared output conventions for the mm* genomics tools: a provenance line in every output, and (later) one compressed-output writer"
@@ -11,9 +13,13 @@ readme = "README.md"
 keywords = ["genomics", "bioinformatics", "provenance"]
 categories = ["science"]
 
+[lib]
+name = "mmio"
+
 [dependencies]
-# Keep this crate tiny: every mm* tool depends on it. Likely only xxhash-rust (xxh3, for input
-# fingerprints), which mmft already uses. JSON is written by hand; no serde.
+# Keep this crate tiny: every mm* tool depends on it. xxh3 is for the input fingerprints (mmft
+# already uses it). JSON is written by hand; no serde.
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
 
 [profile.release]
 lto = "fat"
