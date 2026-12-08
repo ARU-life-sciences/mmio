@@ -1,0 +1,22 @@
+[package]
+name = "mmio"
+version = "0.0.1"
+edition = "2024"
+rust-version = "1.88"
+description = "Shared output conventions for the mm* genomics tools: a provenance line in every output, and (later) one compressed-output writer"
+license = "MIT"
+include = ["/src", "/docs", "/Cargo.toml", "/Cargo.lock", "/README.md", "/LICENSE", "/CHANGELOG.md"]
+repository = "https://github.com/ARU-life-sciences/mmio"
+readme = "README.md"
+keywords = ["genomics", "bioinformatics", "provenance"]
+categories = ["science"]
+
+[dependencies]
+# Keep this crate tiny: every mm* tool depends on it. Likely only xxhash-rust (xxh3, for input
+# fingerprints), which mmft already uses. JSON is written by hand; no serde.
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+debug = "line-tables-only"
