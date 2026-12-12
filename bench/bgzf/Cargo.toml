@@ -1,0 +1,24 @@
+[package]
+name = "bgzf-bench"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Benchmark of the mm* family's two BGZF writers (mmft's ParWriter, mmst's bgzf::compress) for mmio step 2"
+
+# Its own workspace: not part of the mm-io package (which doesn't include bench/).
+[workspace]
+
+[dependencies]
+mmft = { path = "../../../mmft", default-features = false }
+mmst = { path = "../../../mmst" }
+rayon = "1.10"
+# the backends on their own, in the mmst harness: libdeflate (C, as mmft) and zflate (a pure-Rust
+# port of libdeflate, which mmst already uses to inflate)
+libdeflater = "1.25"
+zflate = "1.0"
+
+[profile.release]
+# as mmft and mmst build their releases
+lto = "fat"
+codegen-units = 1
+debug = "line-tables-only"

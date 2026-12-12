@@ -76,6 +76,17 @@ Files with the record in place were read by:
 | gffread 0.12.7 with `#mm` or `##mm-provenance` | OK |
 | DuckDB 1.5 `read_csv` (auto) | OK: skips the line, finds the real header |
 | pandas `read_csv(sep="\t")` | **breaks**: the `#mm` line becomes the header. Needs `comment="#"` (if the real header has no `#`) or `skiprows=1` |
+| GenomeScope 2.1 (module `genomescope/2.1.0`) on a k-mer histogram | **breaks**: `scan() expected a real, got #mm` (reads with `read.csv`, no comment character). Tested by mmkt, 2026-12-09, LSF job 546931 |
+
+Where a reader that a tool's output is made for breaks on the record, the tool leaves it out of
+that output (and says so in its help):
+
+- **mmkt** (from de5a86b): `mmkt hist` writes no record, because its `-A`/`-G` forms feed
+  GenomeScope and GeneScope.FK; `table`, `prof`, `shared`, `windows` and `enrich` write it.
+- **mmbt** 0.1.0: writes no record at all, because it promises output byte-identical to
+  bedtools 2.31.1 and its main use is `mmbt sort x.bed > out.bed`, which the files-only rule
+  counts as a file. It reads the record as a header line, as bedtools does. An opt-in-only mode
+  (written only with an explicit `--provenance`) would let it adopt mmio later; not decided.
 
 Unix pipelines (`| xargs`, `| wc -l`, `| sort | uniq -c`) would also see the line, which is why
 it goes into files only.
