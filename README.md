@@ -29,12 +29,50 @@ fn main() { mmio::build::emit_git(); }
 
 The format, its reasons, and the API are in [`docs/CONVENTIONS.md`](docs/CONVENTIONS.md).
 
+## Run logging
+
+`mmio::log` gives every mm* tool the same stderr: a start line, steps with the elapsed time,
+progress, warnings, and a summary with CPU time and peak memory (the number to size `bq -m`
+from). stdout stays data.
+
+```
+mmkt 0.3.1 count · started 2026-12-13 14:02:11 UTC · 16 threads · reads.fq.gz (12.4 GB)
+mmkt [0:00:00] counting k-mers
+mmkt [0:01:30] counting  38% · 4.7 of 12.4 GB · 52 MB/s · about 2m30s left
+mmkt done in 5m10s · CPU 1h02m (12.0 cores) · peak memory 8.4 GB
+```
+
+```rust
+let run = mmio::log::init(mmio::log::config!().command("count").level(cli.log.level())
+    .log_file(cli.log.file()).threads(threads).inputs(&paths))?;
+mmio::log::step!("counting k-mers");
+let p = mmio::log::progress("counting", Some(total), mmio::log::Unit::Bytes);
+let reader = p.reader(std::fs::File::open(path)?);   // or p.add(n) per chunk, from any thread
+p.finish();
+// dropping `run` prints the summary; run.fail(err) prints it, then the error, and exits 1
+```
+
+`-q`, `-v`, `-vv` or `MM_LOG=quiet|verbose|debug` set the level (a flag wins over `MM_LOG`);
+`--log FILE` writes everything, with clock times, after the provenance record. On a terminal the
+progress line is redrawn in place; in a file or pipe (an LSF `.err`) it is a new line every 30 s
+(`MM_PROGRESS_EVERY`), and `MM_PROGRESS=never` turns it off. The shared flags are
+`mmio::log::LogArgs`, behind the optional `clap` feature. Library code may log details and
+progress, which print nothing until the program calls `init`. `cargo run --example log_demo`
+shows every line type. The rules are in "Run logging" in
+[`docs/CONVENTIONS.md`](docs/CONVENTIONS.md).
+
 ## Tests
 
 `cargo test` runs everything quick: unit tests for each writer, JSON escaping (checked by
 Python's `json` module as an independent parser), fingerprints at the 1 MiB boundaries, the
 files-only rule and the opt-outs through `examples/demo.rs`, and determinism. Run it in full: the
 CLI tests refuse an out-of-date `demo` binary, which `cargo test --test cli` alone doesn't rebuild.
+
+The run log is tested in two layers: unit tests in `src/log/` drive the logger with a clock moved
+by hand and a fixed terminal decision (number formats, levels and `MM_LOG`, the 30 s file
+cadence, terminal redraw and clear, 16 threads adding while steps are logged, `getrusage` units),
+and `tests/log.rs` runs `examples/log_demo.rs` as a tool. `cargo test --all-features` adds the
+`LogArgs` parsing tests. `examples/log_bench.rs` measures the cost of progress on the hot path.
 
 `dev/` holds two farm checks against real tools: `@PG` chaining against samtools, and
 downstream readers (bedtools, tabix, UCSC, bcftools, gffread, DuckDB, pandas) on real output.

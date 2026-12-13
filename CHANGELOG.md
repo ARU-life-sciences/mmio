@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+- Run logging for every mm* tool, in `mmio::log` (see "Run logging" in `docs/CONVENTIONS.md`): a
+  start line (tool, version, subcommand, UTC start time, threads, inputs with sizes); steps as
+  `TOOL [h:mm:ss] …`; details (`-v`) and debug lines (`-vv`); `TOOL: warning: …`; and a summary
+  with wall time, CPU time, cores used and peak memory (`TOOL done in …` or `TOOL failed after …`
+  then the error). All on stderr. Levels from `-q`/`-v`/`-vv` or `MM_LOG`, the flag winning.
+- Progress handles counting bytes (through a counting reader placed before any decoder) or
+  items, from any thread: redrawn in place on a terminal, a line every 30 s in a file or pipe
+  (`MM_PROGRESS_EVERY`), nothing for work under 2 s, off with `MM_PROGRESS=never`; rate and time
+  left over the last 30 s.
+- `--log FILE`: everything at the debug level with clock and elapsed times, after the provenance
+  record.
+- Nothing is printed before `init`, so library code may log details and progress; `warn!` falls
+  back to `CRATE: warning: …`. `Run::fail` and `Run::exit` print the summary before exiting.
+- `mmio::log::fmt`: shared number formats (`12.4 GB`, `1.21 G`, `5m10s`, `52 MB/s`).
+- New optional `clap` feature: `mmio::log::LogArgs` (`-v`, `-q`, `--log FILE`) to flatten into a
+  tool's arguments. New dependency `libc`, on Unix only, for `getrusage`; the crate now denies
+  (rather than forbids) `unsafe_code`, so that one call can opt out.
+- Fixed the test `matches_git_for_this_repository`, which failed in a linked git worktree.
+
 ## 0.1.0 (Rostranthera)
 
 First release, published as `mm-io` (the library is `mmio`).

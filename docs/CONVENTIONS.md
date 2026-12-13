@@ -162,3 +162,142 @@ writer. **Benchmark them first** (the memory `bgzf-writer-benchmark`): same data
 1/4/8/16 threads, in one `bq` job with frozen binaries. Record wall and CPU time, peak RSS and
 size, and check that htslib can read and index both. Move the faster one into mmio. mmft and mmst
 then switch at their next releases.
+
+## 4. Run logging
+
+*Agreed with the user 2026-12-13 (handover `mmio-logging.md`); implemented in `mmio::log`.*
+
+Every mm* tool says what it is doing, which step it is on, how long it has taken, how far it
+has got, and at the end what it used, in the same form. All of it goes to **stderr**; stdout
+stays data. A default run prints:
+
+```
+mmkt 0.3.1 count · started 2026-12-13 14:02:11 UTC · 16 threads · reads.fq.gz (12.4 GB)
+mmkt [0:00:00] counting k-mers
+mmkt [0:01:30] counting  38% · 4.7 of 12.4 GB · 52 MB/s · about 2m30s left
+mmkt [0:04:02] sorting 1.21 G k-mers
+mmkt [0:05:10] wrote reads.ktab (3.1 GB)
+mmkt done in 5m10s · CPU 1h02m (12.0 cores) · peak memory 8.4 GB
+```
+
+### Levels
+
+| Level | How | Shows on stderr |
+|---|---|---|
+| quiet | `-q`, `MM_LOG=quiet` | warnings and errors only |
+| normal (default) | | the start line, steps with elapsed time, progress, warnings, the summary |
+| verbose | `-v`, `MM_LOG=verbose` | also details: settings, per-file numbers, decisions and their reasons |
+| debug | `-vv`, `MM_LOG=debug` | also timings of internals and other developer output |
+
+`MM_LOG` lets a pipeline or an LSF job set the level once; a `-v` or `-q` on the command line
+wins over it. An unknown `MM_LOG` value is ignored with a warning.
+
+### Lines
+
+- **Start line:** tool, version, subcommand, start time, threads, and the main inputs with their
+  sizes (up to three; more as "a.fa, b.fa, c.fa and 7 more (15.2 GB in all)"). The time is
+  UTC, with the date, and says so: mmio has no time-zone support (that needs `localtime_r`).
+- **Steps:** `TOOL [h:mm:ss] what it is doing`, with the time since the start (hours keep
+  counting past a day). A step names the work and, when known, its size. Details and debug
+  lines have the same form.
+- **Warnings and errors:** `TOOL: warning: …` and `TOOL: error: …`. Tools keep the text of
+  their existing warnings and errors, since tests check some of them (mmft's CLI tests).
+- **Summary:** wall time, CPU time (user + sys), cores used (CPU / wall, from 0.1 s of wall
+  time), and peak memory: the number to size `bq -m` from. On failure: `TOOL failed after 3m02s
+  · …`, then the error. Windows has wall time only.
+- **Numbers** (`mmio::log::fmt`): decimal units, `12.4 GB`, `1.21 G`, `5m10s`, `52 MB/s`; times
+  left are rounded (`about 2m30s left`).
+
+### Progress
+
+- **Units:** bytes of input wherever the size is known, giving a percentage, a rate and the time
+  left. For gzip, BGZF or zstd input, count compressed bytes: wrap the `File` in the counting
+  reader *before* the decoder. With several inputs the total is their sum. When the total is
+  unknown (stdin, a pipe), a count and a rate.
+- **On a terminal:** one line, redrawn in place twice a second, cut to the width (`COLUMNS`,
+  else 100) and never wrapped; it is cleared (`\r\x1b[2K`) before any other line is printed,
+  then redrawn. Colour (only the `warning:` and `error:` labels) only on a terminal, never with
+  `NO_COLOR`, and no redraws with `TERM=dumb`. On Windows, whose console takes escape codes only
+  after a `SetConsoleMode` call, the line is cleared with spaces and there is no colour.
+- **In a file or pipe** (an LSF `.err`, `2> log`): a new line every 30 s (`MM_PROGRESS_EVERY=S`),
+  with no `\r`, so LSF logs stay readable and `bjstat` tails show the latest line.
+- Work that ends within 2 s prints no progress at all. `MM_PROGRESS=never` turns progress off
+  (steps are still logged).
+- The rate and time left are over the last 30 s, not since the start.
+- Anything else written to the terminal while a progress line is drawn (a bare `eprintln!`, a
+  child process, or the tool's own stdout when that is the same terminal) lands after it on the
+  same line. Write messages through the macros, and don't show progress on a stage that streams
+  data to stdout.
+
+### The run log file
+
+`--log FILE` writes everything at the debug level, whatever the level on stderr, with each line
+stamped with the clock time (UTC) and the elapsed time:
+
+```
+#mm {"tool":"mmkt","version":"0.3.1","cmd":["count","--log","run.log","reads.fq.gz"],"inputs":[…]}
+2026-12-13 14:02:11 [0:00:00] mmkt 0.3.1 count · started 2026-12-13 14:02:11 UTC · 16 threads · …
+2026-12-13 14:02:11 [0:00:00] k = 31, minimiser 15
+2026-12-13 14:02:41 [0:00:30] counting  12% · 1.5 of 12.4 GB · 50 MB/s · about 3m40s left
+2026-12-13 14:02:52 [0:00:41] warning: 3 sequences in the BED are not in the input
+```
+
+The first line is the provenance record (section 1), left out under `--no-provenance` or
+`MM_NO_PROVENANCE`. Progress lines go into the file every 30 s even when stderr is a terminal or
+quiet. This generalises cdet's `PREFIX.log`.
+
+### Environment
+
+| Variable | Effect |
+|---|---|
+| `MM_LOG` | `quiet`, `normal`, `verbose` or `debug` when no `-v`/`-q` is given |
+| `MM_PROGRESS` | `never` turns progress lines off |
+| `MM_PROGRESS_EVERY` | seconds between progress lines in a file or pipe (default 30) |
+| `NO_COLOR` | no colour on the terminal |
+| `COLUMNS` | the terminal width for the redrawn line (default 100) |
+
+### API
+
+```rust
+// main(): once. Prints the start line; the guard prints the summary when it is dropped.
+let run = mmio::log::init(
+    mmio::log::config!()                     // the tool's name, version and git commit
+        .command("count")
+        .level(cli.log.level())              // LogArgs (feature "clap"), or Level::from_flags(v, q)
+        .log_file(cli.log.file())            // --log FILE
+        .threads(threads)
+        .inputs(&paths),                     // .provenance(&prov) reuses the output's record
+)?;
+use mmio::log::{fmt, step, detail, debug, warn, Unit};
+step!("sorting {} k-mers", fmt::count(n));
+detail!("k = {k}, minimiser {m}");          // -v
+debug!("bucket fill {fill:.2}");            // -vv
+warn!("{n} sequences in the BED are not in the input");
+let p = mmio::log::progress("counting", Some(total_bytes), Unit::Bytes);
+let reader = p.reader(std::fs::File::open(path)?);  // counts bytes as they are read
+p.add(bytes);                               // from any thread, once per chunk (not per record)
+p.finish();                                 // "counting done: 12.4 GB in 3m10s (65 MB/s)" at -v
+run.fail(err);                              // summary, then "TOOL: error: {err:#}"; exit 1
+run.exit(0);                                // summary and exit (e.g. after a broken pipe on stdout)
+```
+
+- **Shared flags:** with the `clap` feature, `mmio::log::LogArgs` (`-v/--verbose` counted,
+  `-q/--quiet`, `--log FILE`, all global) to `#[command(flatten)]` into each tool. Tools whose
+  `--quiet` or `--verbose` means something now map it onto these.
+- **Library code never prints on its own and never calls `init`.** Before `init`, `step!`,
+  `detail!`, `debug!` and progress do nothing, and `warn!` prints `CRATE: warning: …` (CRATE is
+  the package that wrote it). So mmkt using mmft as a library gets no mmft output unless mmkt
+  turned logging on. Steps belong to the program; libraries may emit details, debug lines,
+  warnings and progress.
+- **Exits:** `std::process::exit` skips the guard, so tools call `run.fail(err)` or
+  `run.exit(code)` instead. A broken pipe on stdout (`| head`) still exits quietly with status
+  0 (section 2): `run.exit(0)`, which prints the normal summary.
+- **Cost:** a progress `add` is one relaxed atomic add; the counting reader does one per `read`.
+  Macros check one atomic before formatting anything. One ticker thread serves all progress
+  handles, started with the first. Measured with `examples/log_bench.rs` (LSF job 189695, a
+  16-core node): an `add` takes 2 ns from one thread, but about 300 ns when 16 threads call it
+  back to back on one handle, so add per chunk, never per record. One `add` per 64 KiB chunk of
+  byte-summing (6 to 21 GB/s on 1 to 16 threads) and the counting reader (8 KiB and 64 KiB
+  reads from memory) cost nothing measurable: -1.4% to +0.8%, within run-to-run noise.
+- **Dependencies:** `libc` on Unix (for `getrusage`, the crate's only `unsafe` call; the crate
+  denies `unsafe_code` elsewhere), and `clap` only with the `clap` feature.
