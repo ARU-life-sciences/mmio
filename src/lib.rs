@@ -25,12 +25,17 @@
 //! the git commit with [`build::emit_git`].
 //!
 //! Step 2 (later): one shared compressed-output writer.
+//!
+//! Run logging for every mm* tool (start line, steps, progress, summary) is in [`log`].
 
-#![forbid(unsafe_code)]
+// No unsafe code except the one getrusage call for the run summary, in src/log/usage.rs (a test,
+// `unsafe_only_in_usage_rs`, keeps it there). `deny` rather than `forbid` so that module can opt out.
+#![deny(unsafe_code)]
 
 pub mod build;
 mod fingerprint;
 mod json;
+pub mod log;
 mod record;
 mod sam;
 

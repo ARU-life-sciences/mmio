@@ -20,6 +20,18 @@ name = "mmio"
 # Keep this crate tiny: every mm* tool depends on it. xxh3 is for the input fingerprints (mmft
 # already uses it). JSON is written by hand; no serde.
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
+# The shared -v/-q/--log flags for the run log (mmio::log::LogArgs); off by default.
+clap = { version = "4.5", optional = true, default-features = false, features = ["std", "derive"] }
+
+# The run log's summary: CPU time and peak memory from getrusage (one call, in src/log/usage.rs).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[features]
+clap = ["dep:clap"]
+
+[package.metadata.docs.rs]
+all-features = true
 
 [profile.release]
 lto = "fat"
