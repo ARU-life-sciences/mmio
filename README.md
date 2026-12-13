@@ -66,7 +66,10 @@ p.finish();
 `-q`, `-v`, `-vv` or `MM_LOG=quiet|verbose|debug` set the level (a flag wins over `MM_LOG`);
 `--log FILE` writes everything, with clock times, after the provenance record. On a terminal the
 progress line is redrawn in place; in a file or pipe (an LSF `.err`) it is a new line every 30 s
-(`MM_PROGRESS_EVERY`), and `MM_PROGRESS=never` turns it off. The shared flags are
+(`MM_PROGRESS_EVERY`), and `MM_PROGRESS=never` turns it off on stderr (the `--log` file keeps
+it). A tool that writes data to stdout says so with `.data_to_stdout(..)`, and then shows no
+progress when its data is on the same terminal. Under `-q` a failed run still prints its summary
+before the error. The shared flags are
 `mmio::log::LogArgs`, behind the optional `clap` feature. Library code may log details and
 progress, which print nothing until the program calls `init`. `cargo run --example log_demo`
 shows every line type. The rules are in "Run logging" in

@@ -347,12 +347,13 @@ fn failure_prints_the_failed_summary_then_the_error() {
         last.starts_with(&format!("mm-io: error: {}: ", missing.display())),
         "{err}"
     );
-    // quiet: the error, not the summary
+    // quiet: the failure summary and the error (a quiet run that succeeds prints no summary)
     let (_, err) = run(demo().args(["-q", "--fail"]).arg(&i));
     assert_shape(
         &err,
         &[
             "mm-io: warning: 3 records had no name (a demo warning)",
+            "mm-io failed after …",
             "mm-io: error: demo failure (--fail)",
         ],
     );

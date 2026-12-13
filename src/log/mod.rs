@@ -44,10 +44,11 @@
 //! # }
 //! ```
 //!
-//! **Levels:** quiet (`-q`, `MM_LOG=quiet`): warnings and errors only. Normal: the start line,
-//! steps, progress, warnings and the summary. Verbose (`-v`): also details. Debug (`-vv`): also
-//! debug lines. A flag on the command line wins over `MM_LOG`. `--log FILE` writes everything,
-//! at the debug level, to FILE, starting with the provenance record.
+//! **Levels:** quiet (`-q`, `MM_LOG=quiet`): warnings and errors only, and the summary of a run
+//! that fails. Normal: the start line, steps, progress, warnings and the summary. Verbose
+//! (`-v`): also details. Debug (`-vv`): also debug lines. A flag on the command line wins over
+//! `MM_LOG`. `--log FILE` writes everything, at the debug level, to FILE, starting with the
+//! provenance record.
 //!
 //! **Macros:** [`step!`], [`detail!`], [`debug!`] and [`warn!`] take `format!` arguments. Use
 //! them as `mmio::log::step!(…)`, or import them (`use mmio::log::{step, warn};`). The
@@ -84,7 +85,8 @@ use std::time::{Instant, SystemTime};
 /// The environment variable that sets the level when no `-v`/`-q` flag is given: `quiet`,
 /// `normal`, `verbose` or `debug`.
 pub const ENV_LEVEL: &str = "MM_LOG";
-/// `MM_PROGRESS=never` turns progress lines off (steps are still logged).
+/// `MM_PROGRESS=never` turns progress lines off on stderr (steps are still logged, and the run
+/// log file keeps its progress lines).
 pub const ENV_PROGRESS: &str = "MM_PROGRESS";
 /// Seconds between progress lines when stderr is a file or pipe (default 30).
 pub const ENV_PROGRESS_EVERY: &str = "MM_PROGRESS_EVERY";
@@ -164,6 +166,7 @@ pub struct Config<'a> {
     threads: Option<usize>,
     inputs: Vec<PathBuf>,
     provenance: Option<&'a Provenance>,
+    data_to_stdout: bool,
 }
 
 impl<'a> Config<'a> {
@@ -180,6 +183,7 @@ impl<'a> Config<'a> {
             threads: None,
             inputs: Vec::new(),
             provenance: None,
+            data_to_stdout: false,
         }
     }
 
@@ -237,6 +241,15 @@ impl<'a> Config<'a> {
     /// tool, version, git commit, command line and inputs, when there is a log file.
     pub fn provenance(mut self, prov: &'a Provenance) -> Self {
         self.provenance = Some(prov);
+        self
+    }
+
+    /// Whether the tool writes its data to stdout (no `-o`): pass `output.is_none()`. When it
+    /// does and stdout and stderr are the same terminal, stderr shows no progress, because a
+    /// line redrawn there would garble the data. Steps, the summary and the run log file are
+    /// unchanged, and with `-o` or a redirect (`> out.fa`) progress shows as usual.
+    pub fn data_to_stdout(mut self, yes: bool) -> Self {
+        self.data_to_stdout = yes;
         self
     }
 }
@@ -364,7 +377,8 @@ pub fn init(cfg: Config<'_>) -> io::Result<Run> {
         .unwrap_or_default();
     let env = |k: &str| std::env::var(k).ok();
     let term = io::stderr().is_terminal() && env("TERM").as_deref() != Some("dumb");
-    let (setup, warnings) = Setup::resolve(cfg.tool, cfg.level, term, t0_unix, &env);
+    let (mut setup, warnings) = Setup::resolve(cfg.tool, cfg.level, term, t0_unix, &env);
+    setup.data_on_terminal(cfg.data_to_stdout, io::stdout().is_terminal());
 
     let file = match cfg.log_file {
         Some(p) => Some(std::fs::File::create(p).map_err(|e| {
@@ -439,6 +453,8 @@ pub fn init(cfg: Config<'_>) -> io::Result<Run> {
             s.level.name(),
             if !log.wants_progress() {
                 "off".to_string()
+            } else if !s.progress || s.level < Level::Normal {
+                "in the log file only".to_string()
             } else if s.term {
                 "redrawn in place".to_string()
             } else {
@@ -455,7 +471,9 @@ pub fn init(cfg: Config<'_>) -> io::Result<Run> {
 ///
 /// - On a terminal: one line, redrawn in place twice a second, cleared around other lines.
 /// - In a file or pipe: a line every 30 s (`MM_PROGRESS_EVERY`), with no `\r`.
-/// - Nothing for work that ends within 2 s; nothing at all with `MM_PROGRESS=never`.
+/// - Nothing for work that ends within 2 s. Nothing on stderr with `MM_PROGRESS=never`, or when
+///   the data goes to stdout on the same terminal ([`Config::data_to_stdout`]); the run log file
+///   gets progress lines either way.
 ///
 /// The rate and time left are over the last 30 s.
 pub fn progress(label: impl Into<String>, total: Option<u64>, unit: Unit) -> Progress {
@@ -516,7 +534,8 @@ pub struct Run {
 
 impl Run {
     /// Print `TOOL failed after … · peak memory …`, then `TOOL: error: ERR` (with `{:#}`, so an
-    /// `anyhow` error shows its whole chain), and exit with status 1.
+    /// `anyhow` error shows its whole chain), and exit with status 1. Both lines show at every
+    /// level, `-q` included.
     pub fn fail(self, err: impl std::fmt::Display) -> ! {
         let msg = format!("{err:#}");
         self.close(Outcome::Failed, Some(&msg));

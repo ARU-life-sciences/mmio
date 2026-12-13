@@ -218,7 +218,7 @@ mmkt done in 5m10s · CPU 1h02m (12.0 cores) · peak memory 8.4 GB
 
 | Level | How | Shows on stderr |
 |---|---|---|
-| quiet | `-q`, `MM_LOG=quiet` | warnings and errors only |
+| quiet | `-q`, `MM_LOG=quiet` | warnings and errors only, and the summary of a run that fails |
 | normal (default) | | the start line, steps with elapsed time, progress, warnings, the summary |
 | verbose | `-v`, `MM_LOG=verbose` | also details: settings, per-file numbers, decisions and their reasons |
 | debug | `-vv`, `MM_LOG=debug` | also timings of internals and other developer output |
@@ -230,7 +230,8 @@ wins over it. An unknown `MM_LOG` value is ignored with a warning.
 
 - **Start line:** tool, version, subcommand, start time, threads, and the main inputs with their
   sizes (up to three; more as "a.fa, b.fa, c.fa and 7 more (15.2 GB in all)"). The time is
-  UTC, with the date, and says so: mmio has no time-zone support (that needs `localtime_r`).
+  UTC, with the date, and says so: mmio has no time-zone support (that needs `localtime_r`, a
+  second unsafe call; decided by the user 2026-12-13).
 - **Steps:** `TOOL [h:mm:ss] what it is doing`, with the time since the start (hours keep
   counting past a day). A step names the work and, when known, its size. Details and debug
   lines have the same form.
@@ -238,7 +239,8 @@ wins over it. An unknown `MM_LOG` value is ignored with a warning.
   their existing warnings and errors, since tests check some of them (mmft's CLI tests).
 - **Summary:** wall time, CPU time (user + sys), cores used (CPU / wall, from 0.1 s of wall
   time), and peak memory: the number to size `bq -m` from. On failure: `TOOL failed after 3m02s
-  · …`, then the error. Windows has wall time only.
+  · …`, then the error, at every level: under `-q` a run that succeeds prints nothing, but one
+  that fails says how long it ran and what it used. Windows has wall time only.
 - **Numbers** (`mmio::log::fmt`): decimal units, `12.4 GB`, `1.21 G`, `5m10s`, `52 MB/s`; times
   left are rounded (`about 2m30s left`).
 
@@ -256,12 +258,15 @@ wins over it. An unknown `MM_LOG` value is ignored with a warning.
 - **In a file or pipe** (an LSF `.err`, `2> log`): a new line every 30 s (`MM_PROGRESS_EVERY=S`),
   with no `\r`, so LSF logs stay readable and `bjstat` tails show the latest line.
 - Work that ends within 2 s prints no progress at all. `MM_PROGRESS=never` turns progress off
-  (steps are still logged).
+  on stderr; steps are still logged, and the run log file keeps its progress lines.
 - The rate and time left are over the last 30 s, not since the start.
-- Anything else written to the terminal while a progress line is drawn (a bare `eprintln!`, a
-  child process, or the tool's own stdout when that is the same terminal) lands after it on the
-  same line. Write messages through the macros, and don't show progress on a stage that streams
-  data to stdout.
+- **Data on the terminal:** a tool that writes its data to stdout when there is no `-o` passes
+  `.data_to_stdout(cli.output.is_none())` to `Config`. When stdout and stderr are then the same
+  terminal (`mmft seq big.fq`), stderr shows no progress, because a redrawn line would land in
+  the data. Steps, the summary and the run log file are unchanged, and with `-o` or a redirect
+  (`> out.fq`) progress shows as usual (decided by the user 2026-12-13).
+- Anything else written to the terminal while a progress line is drawn (a bare `eprintln!` or a
+  child process) lands after it on the same line, so write messages through the macros.
 
 ### The run log file
 
@@ -277,15 +282,16 @@ stamped with the clock time (UTC) and the elapsed time:
 ```
 
 The first line is the provenance record (section 1), left out under `--no-provenance` or
-`MM_NO_PROVENANCE`. Progress lines go into the file every 30 s even when stderr is a terminal or
-quiet. This generalises cdet's `PREFIX.log`.
+`MM_NO_PROVENANCE`. Progress lines go into the file every 30 s even when stderr is a terminal,
+quiet, or has progress off (`MM_PROGRESS=never`, data on the terminal), so the file is the same
+whatever the terminal settings. This generalises cdet's `PREFIX.log`.
 
 ### Environment
 
 | Variable | Effect |
 |---|---|
 | `MM_LOG` | `quiet`, `normal`, `verbose` or `debug` when no `-v`/`-q` is given |
-| `MM_PROGRESS` | `never` turns progress lines off |
+| `MM_PROGRESS` | `never` turns progress lines off on stderr (the run log file keeps them) |
 | `MM_PROGRESS_EVERY` | seconds between progress lines in a file or pipe (default 30) |
 | `NO_COLOR` | no colour on the terminal |
 | `COLUMNS` | the terminal width for the redrawn line (default 100) |
@@ -300,6 +306,7 @@ let run = mmio::log::init(
         .level(cli.log.level())              // LogArgs (feature "clap"), or Level::from_flags(v, q)
         .log_file(cli.log.file())            // --log FILE
         .threads(threads)
+        .data_to_stdout(cli.output.is_none()) // no progress on stderr when the data is on that terminal
         .inputs(&paths),                     // .provenance(&prov) reuses the output's record
 )?;
 use mmio::log::{fmt, step, detail, debug, warn, Unit};

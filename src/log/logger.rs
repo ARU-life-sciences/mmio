@@ -53,7 +53,9 @@ pub(crate) struct Setup {
     pub color: bool,
     /// Columns for the redrawn line, which is cut to fit (never wrapped).
     pub width: usize,
-    /// False under `MM_PROGRESS=never`.
+    /// Progress on stderr: false under `MM_PROGRESS=never`, and when the tool's data goes to
+    /// stdout on the same terminal ([`Setup::data_on_terminal`]). The run log file gets progress
+    /// lines either way.
     pub progress: bool,
     /// The cadence of progress lines in a file or pipe, and in the run log file.
     pub every: Duration,
@@ -132,6 +134,15 @@ impl Setup {
         };
         (setup, warnings)
     }
+
+    /// The tool writes its data to stdout (`data_to_stdout`), and stdout is a terminal
+    /// (`stdout_term`): with stderr on a terminal too, a progress line redrawn there would
+    /// garble the data, so stderr shows no progress. With `-o` or a redirect it does.
+    pub(crate) fn data_on_terminal(&mut self, data_to_stdout: bool, stdout_term: bool) {
+        if self.term && data_to_stdout && stdout_term {
+            self.progress = false;
+        }
+    }
 }
 
 pub(crate) type Sink = Box<dyn Write + Send>;
@@ -146,13 +157,15 @@ pub(crate) enum Kind {
     Warn,
     Error,
     Summary,
+    /// The summary of a failed run: shown at every level, `-q` included.
+    Failure,
 }
 
 impl Kind {
     /// The least level at which the line goes to stderr.
     fn level(self) -> Level {
         match self {
-            Kind::Warn | Kind::Error => Level::Quiet,
+            Kind::Warn | Kind::Error | Kind::Failure => Level::Quiet,
             Kind::Start | Kind::Step | Kind::Summary => Level::Normal,
             Kind::Detail => Level::Verbose,
             Kind::Debug => Level::Debug,
@@ -237,9 +250,14 @@ impl Logger {
         }
     }
 
-    /// Whether progress is shown anywhere: on, and stderr isn't quiet or there is a log file.
+    /// Whether progress is shown anywhere: on stderr (not quiet, not turned off), or in the run
+    /// log file, which gets it whatever stderr's settings.
     pub(crate) fn wants_progress(&self) -> bool {
-        self.setup.progress && (self.setup.level >= Level::Normal || self.has_file)
+        self.err_progress() || self.has_file
+    }
+
+    fn err_progress(&self) -> bool {
+        self.setup.progress && self.setup.level >= Level::Normal
     }
 
     /// Log `msg` (each of its lines) as `kind`.
@@ -293,7 +311,7 @@ impl Logger {
             }
             Kind::Warn => writeln!(s, "{tool}: {} {line}", self.paint("warning:", YELLOW)),
             Kind::Error => writeln!(s, "{tool}: {} {line}", self.paint("error:", RED)),
-            Kind::Start | Kind::Summary => writeln!(s, "{tool} {line}"),
+            Kind::Start | Kind::Summary | Kind::Failure => writeln!(s, "{tool} {line}"),
         };
     }
 
@@ -304,7 +322,9 @@ impl Logger {
             Kind::Step | Kind::Detail | Kind::Debug => writeln!(s, "{clock} [{at}] {line}"),
             Kind::Warn => writeln!(s, "{clock} [{at}] warning: {line}"),
             Kind::Error => writeln!(s, "{clock} [{at}] error: {line}"),
-            Kind::Start | Kind::Summary => writeln!(s, "{clock} [{at}] {} {line}", self.setup.tool),
+            Kind::Start | Kind::Summary | Kind::Failure => {
+                writeln!(s, "{clock} [{at}] {} {line}", self.setup.tool)
+            }
         };
     }
 
@@ -346,7 +366,7 @@ impl Logger {
             return;
         }
         st.bars.retain(|s| s.bar.strong_count() > 0);
-        let to_err = self.setup.level >= Level::Normal;
+        let to_err = self.err_progress();
         let (mut err_lines, mut file_lines) = (String::new(), String::new());
         for slot in &mut st.bars {
             let Some(bar) = slot.bar.upgrade() else {
@@ -465,7 +485,11 @@ impl Logger {
             return false;
         }
         self.draw(st, None);
-        self.emit_locked(st, now, Kind::Summary, &summary(outcome, now, usage));
+        let kind = match outcome {
+            Outcome::Done => Kind::Summary,
+            Outcome::Failed => Kind::Failure,
+        };
+        self.emit_locked(st, now, kind, &summary(outcome, now, usage));
         if let Some(e) = error {
             self.emit_locked(st, now, Kind::Error, e);
         }
@@ -987,7 +1011,7 @@ mod tests {
     }
 
     #[test]
-    fn quiet_shows_no_progress_and_never_turns_it_off() {
+    fn quiet_shows_no_progress() {
         let t = new(Level::Quiet, true, false);
         assert!(!t.log.wants_progress());
         let p = t.log.progress("x".into(), None, Unit::Bytes);
@@ -995,23 +1019,61 @@ mod tests {
         t.log.tick();
         p.finish();
         assert_eq!(t.err.take(), "");
+    }
 
-        let mut s = setup(Level::Normal, false);
-        s.progress = false;
-        let t = with(s, true);
-        assert!(!t.log.wants_progress());
-        let p = t.log.progress("x".into(), Some(10), Unit::Bytes);
-        for k in 1..=200 {
-            t.clock.set(k * 500);
-            t.log.tick();
+    /// `MM_PROGRESS=never`, or the data on the terminal: no progress on stderr, in a file or on
+    /// a terminal, but the run log file still gets its progress lines.
+    #[test]
+    fn progress_off_on_stderr_still_reaches_the_log_file() {
+        for term in [false, true] {
+            let mut s = setup(Level::Normal, term);
+            s.progress = false;
+            let t = with(s.clone(), true);
+            assert!(t.log.wants_progress());
+            let p = t.log.progress("x".into(), Some(10), Unit::Bytes);
+            for k in 1..=200 {
+                t.clock.set(k * 500);
+                t.log.tick();
+            }
+            p.finish();
+            assert_eq!(t.err.take(), "", "stderr a terminal: {term}");
+            let file = t.file.take();
+            let lines: Vec<&str> = file.lines().collect();
+            assert_eq!(lines.len(), 4, "{file}");
+            for (line, at) in lines
+                .iter()
+                .zip(["[0:00:30] x ", "[0:01:00] x ", "[0:01:30] x "])
+            {
+                assert!(line.contains(at), "{line}");
+            }
+            assert_eq!(
+                lines[3],
+                "2026-12-02 11:43:47 [0:01:40] x done: 0 B in 1m40s (0.0 B/s)"
+            );
+
+            // and without a log file nothing tracks it
+            let t = with(s, false);
+            assert!(!t.log.wants_progress());
         }
-        p.finish();
-        assert_eq!(t.err.take(), "");
-        // the finish detail is not progress: still in the log file
-        assert_eq!(
-            t.file.take(),
-            "2026-12-02 11:43:47 [0:01:40] x done: 0 B in 1m40s (0.0 B/s)\n"
-        );
+    }
+
+    #[test]
+    fn data_on_the_terminal_turns_stderr_progress_off() {
+        // (stderr a terminal, data to stdout, stdout a terminal) -> progress on stderr
+        for (term, data, out_term, want) in [
+            (true, true, true, false),
+            (true, true, false, true),
+            (true, false, true, true),
+            (false, true, true, true),
+            (false, false, false, true),
+        ] {
+            let mut s = setup(Level::Normal, term);
+            s.data_on_terminal(data, out_term);
+            assert_eq!(
+                s.progress, want,
+                "term {term}, data {data}, stdout term {out_term}"
+            );
+        }
     }
 
     /// Stderr quiet, but a log file: progress lines still go to the file.
@@ -1102,11 +1164,25 @@ mod tests {
     }
 
     #[test]
-    fn quiet_run_prints_no_summary_but_the_error() {
+    fn quiet_run_prints_the_failure_summary_and_the_error() {
         let t = new(Level::Quiet, false, true);
+        t.clock.set(182_000);
         t.log.finish_run(Outcome::Failed, Some("boom"), None);
-        assert_eq!(t.err.take(), "test: error: boom\n");
+        assert_eq!(t.err.take(), "test failed after 3m02s\ntest: error: boom\n");
         assert_eq!(t.file.take().lines().count(), 2);
+    }
+
+    #[test]
+    fn quiet_run_that_succeeds_prints_nothing() {
+        let t = new(Level::Quiet, false, true);
+        t.clock.set(182_000);
+        t.log.finish_run(Outcome::Done, None, None);
+        assert_eq!(t.err.take(), "");
+        assert_eq!(
+            t.file.take().lines().count(),
+            1,
+            "the summary is still in the log file"
+        );
     }
 
     #[test]
