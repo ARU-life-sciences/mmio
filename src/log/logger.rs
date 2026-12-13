@@ -1362,10 +1362,15 @@ mod tests {
         let stop = AtomicBool::new(false);
         let go = std::sync::Barrier::new(THREADS + 1);
         std::thread::scope(|s| {
-            // ticks as fast as it can (capped, so the buffers stay small) while the workers run
+            // ticks as fast as it can (capped, so the buffers stay small) while the workers run;
+            // the first tick, past SHOW_AFTER and before the workers start, draws the line, so
+            // there is a redraw however the threads are scheduled (on a 2-core CI runner the
+            // workers could finish before the ticker had run 4 times)
             let ticker = s.spawn(|| {
+                let mut ms = 2_500;
+                t.clock.set(ms);
+                t.log.tick();
                 go.wait();
-                let mut ms = 0;
                 while !stop.load(Ordering::SeqCst) && ms < 10_000_000 {
                     ms += 500;
                     t.clock.set(ms);
