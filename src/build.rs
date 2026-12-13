@@ -3,7 +3,7 @@
 //! ```toml
 //! # the tool's Cargo.toml (the package is `mm-io` on crates.io; the library is `mmio`)
 //! [build-dependencies]
-//! mm-io = "0.1"
+//! mm-io = "0.2"
 //! ```
 //! ```ignore
 //! // the tool's build.rs

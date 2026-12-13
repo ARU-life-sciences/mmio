@@ -1,7 +1,7 @@
 # mmio
 
 *On crates.io as [`mm-io`](https://crates.io/crates/mm-io) (`mmio` there is an unrelated crate); the
-library is `mmio`, so after `mm-io = "0.1"` in Cargo.toml, code says `mmio::`.*
+library is `mmio`, so after `mm-io = "0.2"` in Cargo.toml, code says `mmio::`.*
 
 Shared output conventions for the mm* genomics tools (mmft, mmst, mmkt, mmat, mmbt, mmhm, ...).
 

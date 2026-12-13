@@ -132,9 +132,9 @@ Fingerprints are taken as inputs are added (about 2 MiB read per input, or the w
 ```toml
 # the tool's Cargo.toml: the package is mm-io, the library mmio
 [dependencies]
-mm-io = "0.1"
+mm-io = "0.2"
 [build-dependencies]
-mm-io = "0.1"
+mm-io = "0.2"
 ```
 ```rust
 // build.rs in the tool

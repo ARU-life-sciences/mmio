@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.0 (unreleased)
+## 0.2.0 (Halfordia)
 
 - `mmio::bgzf`, behind the new `bgzf` feature (off by default): the one BGZF writer for the mm*
   tools, moved from mmft 0.7.1 after a benchmark against mmst's writer (`bench/bgzf/`).
