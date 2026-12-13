@@ -2,6 +2,7 @@
 #   - cargo test on Linux and macOS (Apple silicon and Intel)
 #   - a check with all features
 #   - a check with Rust 1.88, the rust-version in Cargo.toml
+#   - a check on Windows with all features (some mm* tools release for Windows)
 # Release binaries are built separately, by release.yml, when a version tag is pushed.
 name: CI
 
@@ -64,3 +65,14 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Check
         run: cargo check --locked
+
+  windows:
+    name: check on Windows (all features)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Check
+        run: cargo check --locked --all-features --all-targets
