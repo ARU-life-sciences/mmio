@@ -68,3 +68,34 @@ Level 6, run 2, wall seconds (FASTA 1.09 GB / FASTQ 1.92 GB):
   every byte into 2 MiB jobs) limits it when compression is cheap. It uses 2.3x less memory at level 6 (about 4x at level 1).
 - **bgzip** `-l 6` writes 2% smaller files at 2.1-2.8x the CPU of libdeflate level 6, so htslib
   uses a slower setting for its level 6; at level 1 its output is the same size as mmft's.
+
+## Gate: mmio's writer (2026-12-13)
+
+`results/gate_189355.tsv` and `results/gate_summary.tsv`: `WRITERS='mmio mmft ldf' run.sh`, LSF
+job 189355 on node-14-15 (load 100-124 on 128 cores). `mmio` is `mmio::bgzf::ParWriter`: mmft
+0.7.1's writer with job buffers recycled and a condition-variable job queue.
+
+- **Correctness:** mmio's output is byte-identical to mmft's for both inputs at both levels, the
+  same at every thread count, and passed all 24 checks.
+- **Noise:** CPU time for byte-identical work varied by up to 27% between repeats (mmio, FASTA,
+  level 6, 1 thread: 27.8 and 35.4 s), so differences under about 15% are not resolved here.
+
+Median wall seconds, FASTA / FASTQ:
+
+| level, threads | mmio | mmft | ldf |
+|---|---|---|---|
+| 1, 1 | 7.18 / 9.00 | 6.26 / 10.06 | 6.18 / 9.02 |
+| 1, 4 | 1.65 / 2.38 | 1.68 / 2.87 | 1.74 / 2.62 |
+| 1, 8 | 1.31 / 2.14 | 1.65 / 2.85 | 1.25 / 1.93 |
+| 1, 16 | 1.53 / 2.20 | 1.42 / 2.43 | 1.14 / 1.90 |
+| 6, 1 | 32.14 / 30.49 | 26.03 / 29.87 | 25.50 / 29.92 |
+| 6, 8 | 4.58 / 5.09 | 4.13 / 5.08 | 4.05 / 4.78 |
+| 6, 16 | 2.94 / 3.32 | 2.94 / 3.43 | 2.96 / 3.15 |
+
+- **Level 1, FASTQ:** mmio beat mmft's median at every thread count, by 9-25%; at 8 threads
+  every mmio repeat (2.10-2.29 s) beat every mmft repeat (2.55-3.17 s).
+- **Level 6:** the same as mmft within the noise; the repeats overlap at every thread count
+  (FASTA, 1 thread: mmio 25.6-33.2 s, mmft 25.2-28.0 s).
+- **Not closed:** at level 1 with 8-16 threads `ldf` was still 10-16% faster on FASTQ, and on
+  FASTA at 16 threads mmio's median was 8% behind mmft's (repeats overlap: 1.48-1.60 s against
+  1.24-1.57 s). On this node even `ldf` stopped near 1.0 GB/s (1.7 GB/s in run 2).

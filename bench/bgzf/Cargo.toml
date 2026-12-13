@@ -11,6 +11,8 @@ description = "Benchmark of the mm* family's two BGZF writers (mmft's ParWriter,
 [dependencies]
 mmft = { path = "../../../mmft", default-features = false }
 mmst = { path = "../../../mmst" }
+# the shared writer, as moved into mmio (step 2)
+mm-io = { path = "../..", features = ["bgzf"] }
 rayon = "1.10"
 # the backends on their own, in the mmst harness: libdeflate (C, as mmft) and zflate (a pure-Rust
 # port of libdeflate, which mmst already uses to inflate)

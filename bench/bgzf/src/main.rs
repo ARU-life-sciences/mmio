@@ -10,6 +10,8 @@
 //!   out parts (here 4 MiB, about one short-read CRAM container's FASTQ text), rayon's pool of
 //!   THREADS compresses whichever part is next, at most 4 x THREADS parts are in flight, and the
 //!   main thread writes them back in order through a 1 MiB BufWriter, then the EOF block.
+//! - `mmio`: `mmio::bgzf::ParWriter`, mmft's writer as moved into mmio (with buffers recycled),
+//!   fed as `mmft` is.
 //! - `ldf` and `zflate`: the same harness as `mmst`, but each 0xff00-byte block compressed as
 //!   mmft's `compress_block` does it, with libdeflate (C, through libdeflater) or zflate (a
 //!   pure-Rust port of libdeflate), one compressor per worker thread. Against `mmst` they compare
@@ -31,13 +33,14 @@ const MMST_PART: usize = 4 << 20;
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
     if a.len() != 5 {
-        eprintln!("usage: bgzf-bench mmft|mmst|ldf|zflate LEVEL THREADS INPUT OUTPUT");
+        eprintln!("usage: bgzf-bench mmft|mmio|mmst|ldf|zflate LEVEL THREADS INPUT OUTPUT");
         std::process::exit(2);
     }
     let level: u32 = a[1].parse().expect("LEVEL");
     let threads: usize = a[2].parse().expect("THREADS");
     let r = match a[0].as_str() {
         "mmft" => mmft_write(level, threads, &a[3], &a[4]),
+        "mmio" => mmio_write(level, threads, &a[3], &a[4]),
         "mmst" => parts_write(level, threads, &a[3], &a[4], mmst::bgzf::compress),
         "ldf" => parts_write(level, threads, &a[3], &a[4], ldf_compress),
         "zflate" => parts_write(level, threads, &a[3], &a[4], zflate_compress),
@@ -68,6 +71,20 @@ fn read_full(r: &mut impl Read, buf: &mut [u8]) -> io::Result<usize> {
 
 fn mmft_write(level: u32, threads: usize, input: &str, output: &str) -> io::Result<()> {
     let mut w = mmft::io::bgzf::ParWriter::new(Box::new(File::create(output)?), threads, level as i32);
+    let mut r = File::open(input)?;
+    let mut buf = vec![0u8; READ];
+    loop {
+        let n = read_full(&mut r, &mut buf)?;
+        if n == 0 {
+            break;
+        }
+        w.write_all(&buf[..n])?;
+    }
+    w.finish()
+}
+
+fn mmio_write(level: u32, threads: usize, input: &str, output: &str) -> io::Result<()> {
+    let mut w = mmio::bgzf::ParWriter::new(File::create(output)?, threads, level);
     let mut r = File::open(input)?;
     let mut buf = vec![0u8; READ];
     loop {

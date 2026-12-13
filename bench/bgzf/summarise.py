@@ -27,6 +27,13 @@ for r in rows:
         md5s[(r["data"], r["level"], r["writer"])].add(r["md5"])
 for k, v in sorted(md5s.items()):
     print(f"{'/'.join(k)}: {'same file at every thread count' if len(v) == 1 else f'{len(v)} different files'}", file=sys.stderr)
+same = collections.defaultdict(lambda: collections.defaultdict(list))
+for r in rows:
+    if r["rep"] == "1" and r["threads"] == "1":
+        same[(r["data"], r["level"])][r["md5"]].append(r["writer"])
+for k, by in sorted(same.items()):
+    groups = [g for g in by.values() if len(g) > 1]
+    print(f"{'/'.join(k)}: identical files from {' = '.join(map(str, groups)) if groups else 'no two writers'}", file=sys.stderr)
 bad = [r for r in rows if r["check"] not in ("-", "ok")]
 checked = sum(r["check"] == "ok" for r in rows)
 print(f"checks: {checked} ok, {len(bad)} failed {[(r['data'], r['level'], r['threads'], r['writer'], r['check']) for r in bad]}", file=sys.stderr)

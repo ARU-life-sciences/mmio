@@ -3,7 +3,7 @@
 #
 # Benchmarks the mm* family's two BGZF writers (bgzf-bench mmft|mmst, see src/main.rs), the two
 # deflate backends on their own in mmst's harness (bgzf-bench ldf|zflate) and htslib's bgzip as a
-# reference, on the same inputs, at levels 1 and 6 with 1, 4, 8 and 16 threads, three
+# reference (WRITERS="mmio mmft ..." picks some), on the same inputs, at levels 1 and 6 with 1, 4, 8 and 16 threads, three
 # repeats with the writer order rotated. Run it as one LSF job with 16 cores (see README.md).
 # FROZEN_DIR holds frozen copies of bgzf-bench, mmst and mmft. Inputs and outputs live in
 # node-local /tmp and are removed on exit.
@@ -56,7 +56,7 @@ verify() {   # INPUT OUTPUT DATA
   echo ok
 }
 
-writers=(mmft ldf zflate mmst bgzip); nw=${#writers[@]}
+read -r -a writers <<< "${WRITERS:-mmio mmft ldf zflate mmst bgzip}"; nw=${#writers[@]}
 for rep in 1 2 3; do
   for d in reads.fq genome.fa; do
     in=$W/$d; nin=$(stat -c %s "$in")
