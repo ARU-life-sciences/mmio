@@ -28,6 +28,15 @@
 - Nothing is printed before `init`, so library code may log details and progress; `warn!` falls
   back to `CRATE: warning: …`. `Run::fail` and `Run::exit` print the summary before exiting.
 - `mmio::log::fmt`: shared number formats (`12.4 GB`, `1.21 G`, `5m10s`, `52 MB/s`).
+- `Config::no_provenance` (the tool's `--no-provenance`) leaves the record out of the run log
+  file; `Config::threads(0)` shows the default thread count.
+- Fixes from a code review before the release, each with a regression test: the time left no
+  longer overflows (a panic in debug builds) when a huge total barely moves; rates just under
+  1000 show as `1.0 kB/s`, not `1000 B/s`; the terminal line is drawn with line wrap off and
+  defaults to 80 columns, so it no longer leaves a wrapped row behind at each redraw on a narrow
+  terminal; warnings after the summary also reach the `--log` file. The docs now say that an
+  `Err` returned from `main` reports `done` (use `run.fail`), and that under `panic = "abort"` a
+  panic prints no summary.
 - New optional `clap` feature: `mmio::log::LogArgs` (`-v`, `-q`, `--log FILE`) to flatten into a
   tool's arguments. New dependency `libc`, on Unix only, for `getrusage`; the crate now denies
   (rather than forbids) `unsafe_code`, so that one call can opt out.

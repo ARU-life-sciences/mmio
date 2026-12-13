@@ -251,8 +251,9 @@ wins over it. An unknown `MM_LOG` value is ignored with a warning.
   reader *before* the decoder. With several inputs the total is their sum. When the total is
   unknown (stdin, a pipe), a count and a rate.
 - **On a terminal:** one line, redrawn in place twice a second, cut to the width (`COLUMNS`,
-  else 100) and never wrapped; it is cleared (`\r\x1b[2K`) before any other line is printed,
-  then redrawn. Colour (only the `warning:` and `error:` labels) only on a terminal, never with
+  else 80; shells seldom export `COLUMNS`) and drawn with the terminal's line wrap off
+  (`\x1b[?7l` … `\x1b[?7h`), so a narrower terminal or pane cuts it rather than wrapping it. It
+  is cleared (`\r\x1b[2K`) before any other line is printed, then redrawn. Colour (only the `warning:` and `error:` labels) only on a terminal, never with
   `NO_COLOR`, and no redraws with `TERM=dumb`. On Windows, whose console takes escape codes only
   after a `SetConsoleMode` call, the line is cleared with spaces and there is no colour.
 - **In a file or pipe** (an LSF `.err`, `2> log`): a new line every 30 s (`MM_PROGRESS_EVERY=S`),
@@ -281,8 +282,9 @@ stamped with the clock time (UTC) and the elapsed time:
 2026-12-13 14:02:52 [0:00:41] warning: 3 sequences in the BED are not in the input
 ```
 
-The first line is the provenance record (section 1), left out under `--no-provenance` or
-`MM_NO_PROVENANCE`. Progress lines go into the file every 30 s even when stderr is a terminal,
+The first line is the provenance record (section 1), left out under `MM_NO_PROVENANCE` or the
+tool's `--no-provenance`, which it passes to `Config::no_provenance` (or with its own record,
+`.provenance(&prov)`). Progress lines go into the file every 30 s even when stderr is a terminal,
 quiet, or has progress off (`MM_PROGRESS=never`, data on the terminal), so the file is the same
 whatever the terminal settings. This generalises cdet's `PREFIX.log`.
 
@@ -294,7 +296,7 @@ whatever the terminal settings. This generalises cdet's `PREFIX.log`.
 | `MM_PROGRESS` | `never` turns progress lines off on stderr (the run log file keeps them) |
 | `MM_PROGRESS_EVERY` | seconds between progress lines in a file or pipe (default 30) |
 | `NO_COLOR` | no colour on the terminal |
-| `COLUMNS` | the terminal width for the redrawn line (default 100) |
+| `COLUMNS` | the terminal width for the redrawn line (default 80) |
 
 ### API
 
@@ -307,6 +309,7 @@ let run = mmio::log::init(
         .log_file(cli.log.file())            // --log FILE
         .threads(threads)
         .data_to_stdout(cli.output.is_none()) // no progress on stderr when the data is on that terminal
+        .no_provenance(cli.no_provenance)    // --no-provenance: no record in the --log file
         .inputs(&paths),                     // .provenance(&prov) reuses the output's record
 )?;
 use mmio::log::{fmt, step, detail, debug, warn, Unit};
@@ -332,7 +335,11 @@ run.exit(0);                                // summary and exit (e.g. after a br
   warnings and progress.
 - **Exits:** `std::process::exit` skips the guard, so tools call `run.fail(err)` or
   `run.exit(code)` instead. A broken pipe on stdout (`| head`) still exits quietly with status
-  0 (section 2): `run.exit(0)`, which prints the normal summary.
+  0 (section 2): `run.exit(0)`, which prints the normal summary. The guard can't see an `Err`
+  returned from `main` (it would print `done`), so after `init` every error goes to
+  `run.fail`: do the work in a function and match its result. Under `panic = "abort"`, the
+  mm* release profile, a panic ends the run at the panic message, with no summary.
+- **Threads:** `.threads(n)` takes the tool's `-j` value; 0 shows as `mmio::default_threads()`.
 - **Cost:** a progress `add` is one relaxed atomic add; the counting reader does one per `read`.
   Macros check one atomic before formatting anything. One ticker thread serves all progress
   handles, started with the first. Measured with `examples/log_bench.rs` (LSF job 189695, a

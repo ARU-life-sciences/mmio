@@ -14,6 +14,11 @@ use std::time::{Duration, Instant};
 /// Return to the start of the line and erase it: before any line printed over a progress line,
 /// and before each redraw. (Windows: spaces instead, see `Setup::vt`.)
 pub(crate) const CLEAR: &str = "\r\x1b[2K";
+/// Line wrap off while the progress line is drawn, then on again (DECAWM), so a terminal
+/// narrower than [`Setup::width`] cuts the line instead of wrapping it: [`CLEAR`] erases only
+/// the cursor's row, and a wrapped line would leave its first row behind at every redraw.
+pub(crate) const WRAP_OFF: &str = "\x1b[?7l";
+pub(crate) const WRAP_ON: &str = "\x1b[?7h";
 /// How often the ticker thread wakes.
 pub(crate) const TICK: Duration = Duration::from_millis(500);
 /// Progress that ends sooner than this prints nothing.
@@ -51,7 +56,9 @@ pub(crate) struct Setup {
     /// needs a `SetConsoleMode` call for them: there the line is cleared with spaces.
     pub vt: bool,
     pub color: bool,
-    /// Columns for the redrawn line, which is cut to fit (never wrapped).
+    /// Columns for the redrawn line, which is cut to fit: `COLUMNS` (which shells seldom
+    /// export), else 80. With VT escapes the terminal also cuts it at its real width
+    /// ([`WRAP_OFF`]), so it never wraps.
     pub width: usize,
     /// Progress on stderr: false under `MM_PROGRESS=never`, and when the tool's data goes to
     /// stdout on the same terminal ([`Setup::data_on_terminal`]). The run log file gets progress
@@ -80,7 +87,7 @@ impl Setup {
         let width = env("COLUMNS")
             .and_then(|c| c.trim().parse::<usize>().ok())
             .filter(|&w| w >= 20)
-            .unwrap_or(100);
+            .unwrap_or(80);
         let progress = match env(ENV_PROGRESS) {
             None => true,
             Some(v) => match v.trim() {
@@ -265,13 +272,21 @@ impl Logger {
         let mut st = self.lock();
         let now = self.clock.elapsed();
         if st.closed {
-            // after the summary, warnings and errors still reach stderr
+            // after the summary, warnings and errors still reach stderr and the run log file
             if kind.level() == Level::Quiet {
                 let mut s = String::new();
                 for line in lines(msg) {
                     self.err_line(&mut s, now, kind, line);
                 }
                 let _ = st.err.write_all(s.as_bytes());
+                if let Some(f) = st.file.as_mut() {
+                    let mut s = String::new();
+                    for line in lines(msg) {
+                        self.file_line(&mut s, now, kind, line);
+                    }
+                    let _ = f.write_all(s.as_bytes());
+                    let _ = f.flush();
+                }
             }
             return;
         }
@@ -407,9 +422,17 @@ impl Logger {
     fn draw(&self, st: &mut State, text: Option<String>) {
         match text {
             Some(t) => {
-                let _ = st.err.write_all(format!("{}{t}", self.clear).as_bytes());
+                // what is drawn, which `write_err` redraws after other lines
+                let shown = if self.setup.vt {
+                    format!("{WRAP_OFF}{t}{WRAP_ON}")
+                } else {
+                    t
+                };
+                let _ = st
+                    .err
+                    .write_all(format!("{}{shown}", self.clear).as_bytes());
                 let _ = st.err.flush();
-                st.drawn = Some(t);
+                st.drawn = Some(shown);
             }
             None => {
                 if st.drawn.take().is_some() {
@@ -640,6 +663,11 @@ fn inputs_text(inputs: &[(String, Option<u64>)]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The progress line as drawn on a VT terminal: line wrap off around it.
+    fn shown(t: &str) -> String {
+        format!("{WRAP_OFF}{t}{WRAP_ON}")
+    }
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
     /// A sink tests can read back.
@@ -926,7 +954,7 @@ mod tests {
         t.clock.set(2_000);
         p.add(100 * MB);
         t.log.tick();
-        let bar = "test [0:00:02] counting  40% · 0.4 of 1.0 GB · 200 MB/s · about 5s left";
+        let bar = shown("test [0:00:02] counting  40% · 0.4 of 1.0 GB · 200 MB/s · about 5s left");
         assert_eq!(t.err.take(), format!("{CLEAR}{bar}"));
         t.clock.set(2_200);
         t.log.emit(Kind::Step, "sorting");
@@ -980,7 +1008,12 @@ mod tests {
         t.clock.set(2_000);
         t.log.tick();
         let out = t.err.take();
-        let line = out.strip_prefix(CLEAR).unwrap();
+        // cut to the width, and drawn with line wrap off in case the terminal is narrower
+        let line = out
+            .strip_prefix(CLEAR)
+            .and_then(|l| l.strip_prefix(WRAP_OFF))
+            .and_then(|l| l.strip_suffix(WRAP_ON))
+            .unwrap();
         assert_eq!(line.chars().count(), 39);
         assert!(line.starts_with("test [0:00:02] éé"));
         drop(p);
@@ -997,12 +1030,15 @@ mod tests {
         t.log.tick();
         assert_eq!(
             t.err.take(),
-            format!("{CLEAR}test [0:00:02] reading 5.0 MB · 2.5 MB/s | hashing 42 · 21/s")
+            format!(
+                "{CLEAR}{}",
+                shown("test [0:00:02] reading 5.0 MB · 2.5 MB/s | hashing 42 · 21/s")
+            )
         );
         a.finish();
         assert_eq!(
             t.err.take(),
-            format!("{CLEAR}test [0:00:02] hashing 42 · 21/s")
+            format!("{CLEAR}{}", shown("test [0:00:02] hashing 42 · 21/s"))
         );
         // a handle dropped without finish() disappears at the next tick
         drop(b);
@@ -1159,8 +1195,15 @@ mod tests {
         t.log.tick();
         p.finish();
         assert_eq!(t.err.take(), "");
+        t.file.take();
         t.log.emit(Kind::Warn, "late");
+        t.log.emit(Kind::Detail, "not after the summary");
         assert_eq!(t.err.take(), "test: warning: late\n");
+        // review 2: late warnings and errors reach the run log file too
+        assert_eq!(
+            t.file.take(),
+            "2026-12-02 11:45:09 [0:03:02] warning: late\n"
+        );
     }
 
     #[test]
@@ -1237,7 +1280,7 @@ mod tests {
         let t0 = Duration::ZERO;
         let (s, w) = Setup::resolve("t", Level::Normal, true, t0, &env(&[]));
         assert!(s.color && s.progress && w.is_empty());
-        assert_eq!((s.width, s.every), (100, EVERY));
+        assert_eq!((s.width, s.every), (80, EVERY));
         // colour: only on a terminal, never with NO_COLOR set to something
         let (s, _) = Setup::resolve("t", Level::Normal, false, t0, &env(&[]));
         assert!(!s.color);
@@ -1249,7 +1292,7 @@ mod tests {
         let (s, _) = Setup::resolve("t", Level::Normal, true, t0, &env(&[("COLUMNS", "132")]));
         assert_eq!(s.width, 132);
         let (s, _) = Setup::resolve("t", Level::Normal, true, t0, &env(&[("COLUMNS", "x")]));
-        assert_eq!(s.width, 100);
+        assert_eq!(s.width, 80, "COLUMNS=x: the default");
         // MM_PROGRESS and MM_PROGRESS_EVERY
         let (s, w) = Setup::resolve(
             "t",
@@ -1354,6 +1397,11 @@ mod tests {
         p.finish();
 
         let is_bar = |s: &str| {
+            // drawn on the terminal (wrap off around it) or written to the log file (bare)
+            let s = s
+                .strip_prefix(WRAP_OFF)
+                .and_then(|r| r.strip_suffix(WRAP_ON))
+                .unwrap_or(s);
             let rest = s
                 .strip_prefix("test [")
                 .and_then(|r| r.split_once("] counting "));
@@ -1368,7 +1416,8 @@ mod tests {
         let mut steps = Vec::new();
         let mut redraws = 0;
         for piece in err.split('\n') {
-            // a piece: redraws ("\r\x1b[2K" + bar) and then, unless it is the tail, a step
+            // a piece: redraws (CLEAR + wrap off + bar + wrap on) and then, unless it is the
+            // tail, a step
             let mut parts = piece.split(CLEAR);
             let first = parts.next().unwrap();
             let mut rest: Vec<&str> = parts.collect();
@@ -1379,7 +1428,7 @@ mod tests {
                 rest.pop().unwrap()
             };
             for r in rest {
-                assert!(is_bar(r), "broken redraw {r:?}");
+                assert!(is_bar(r) && r.starts_with(WRAP_OFF), "broken redraw {r:?}");
                 redraws += 1;
             }
             if line.is_empty() || is_bar(line) {

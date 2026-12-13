@@ -45,13 +45,13 @@ pub fn rate(n: u64, over: Duration, unit: Unit) -> String {
     }
     let x = n as f64 / secs;
     match unit {
-        Unit::Bytes if x < 1000.0 => format!("{} B/s", plain(x)),
+        Unit::Bytes if under_1000(x) => format!("{} B/s", plain(x)),
         Unit::Bytes => {
             let (v, p) = scaled(x, |v| usize::from(v < 10.0));
             format!("{v} {p}B/s")
         }
         Unit::Count(noun) => {
-            let v = if x < 1000.0 {
+            let v = if under_1000(x) {
                 plain(x)
             } else {
                 let (v, p) = scaled(x, three_digits);
@@ -97,7 +97,9 @@ pub fn duration(d: Duration) -> String {
 /// least `5s`), 10 s under 10 minutes (`2m30s`), a minute under an hour (`23m`), 5 minutes under
 /// a day (`1h20m`), else an hour (`2d03h`).
 pub fn eta(d: Duration) -> String {
-    let s = d.as_secs_f64();
+    // capped (at about 31,700 years) so the roundings below can't overflow: a huge total that
+    // barely moves gives a time left of up to Duration::MAX
+    let s = d.as_secs_f64().min(1e12);
     let r5 = ((s / 5.0).round() as u64 * 5).max(5);
     if r5 < 60 {
         return format!("{r5}s");
@@ -177,6 +179,12 @@ fn three_digits(v: f64) -> usize {
     }
 }
 
+/// Whether `x` is shown without a prefix: under 1000 once rounded as [`plain`] shows it, so a
+/// rate of 999.96 is `1.0 k`, not `1000`.
+fn under_1000(x: f64) -> bool {
+    round_to(x, 0) < 1000.0
+}
+
 /// A value under 1000 without a prefix: one decimal below 10, else none.
 fn plain(x: f64) -> String {
     let d = usize::from(round_to(x, 1) < 10.0);
@@ -222,6 +230,28 @@ mod tests {
     use super::*;
 
     const S: fn(u64) -> Duration = Duration::from_secs;
+
+    /// Review 2: the rounding in `eta` overflowed (a panic in debug builds) for a time left near
+    /// Duration::MAX, which `bar_text` passes for a huge total that barely moves.
+    #[test]
+    fn eta_of_a_huge_time_left_does_not_overflow() {
+        for d in [Duration::MAX, S(u64::MAX), S(u64::MAX / 4), S(1 << 62)] {
+            assert!(eta(d).ends_with('h'), "{d:?}");
+        }
+        assert_eq!(eta(S(1_000_000_000_000)), eta(Duration::MAX));
+    }
+
+    /// Review 2: rates just under 1000 rounded up to `1000 B/s` instead of taking the prefix.
+    #[test]
+    fn rate_just_under_1000_takes_the_prefix() {
+        let s = S(100);
+        assert_eq!(rate(99_996, s, Unit::Bytes), "1.0 kB/s");
+        assert_eq!(rate(99_996, s, Unit::Count("reads")), "1.00 k reads/s");
+        assert_eq!(rate(99_996, s, Unit::Count("")), "1.00 k/s");
+        assert_eq!(rate(99_940, s, Unit::Bytes), "999 B/s");
+        assert_eq!(rate(99_940, s, Unit::Count("")), "999/s");
+        assert_eq!(rate(999, S(1), Unit::Bytes), "999 B/s");
+    }
 
     #[test]
     fn bytes_formats() {

@@ -17,31 +17,40 @@
 //!
 //! ```no_run
 //! use mmio::log::{self, Level, Unit, step, detail, warn};
-//! # fn main() -> std::io::Result<()> {
-//! # let (paths, threads, verbose, quiet, log_file) = (vec!["reads.fq.gz"], 16, 0u8, false, None::<std::path::PathBuf>);
-//! let run = log::init(
-//!     log::config!()                          // this crate's name and version
-//!         .command("count")
-//!         .level(Level::from_flags(verbose, quiet)) // -v/-q, else MM_LOG (or LogArgs::level())
-//!         .log_file(log_file.as_deref())      // --log FILE
-//!         .threads(threads)
-//!         .inputs(&paths),
-//! )?;
-//! step!("counting k-mers");
-//! let total = std::fs::metadata(paths[0])?.len();
-//! let p = log::progress("counting", Some(total), Unit::Bytes);
-//! let reader = p.reader(std::fs::File::open(paths[0])?);   // counts bytes as they are read
-//! // ... or from any thread: p.add(bytes), once per chunk
-//! # drop(reader);
-//! p.finish();
-//! detail!("k = {}, minimiser {}", 31, 15);                   // -v
-//! warn!("{} sequences in the BED are not in the input", 3);
-//! # let result: Result<(), std::io::Error> = Ok(());
-//! if let Err(e) = result {
-//!     run.fail(e);   // prints "mmkt failed after …" then "mmkt: error: …", exits 1
+//!
+//! fn main() {
+//! #   let (paths, threads, verbose, quiet, log_file) = (vec!["reads.fq.gz"], 16, 0u8, false, None::<std::path::PathBuf>);
+//!     let run = log::init(
+//!         log::config!()                          // this crate's name and version
+//!             .command("count")
+//!             .level(Level::from_flags(verbose, quiet)) // -v/-q, else MM_LOG (or LogArgs::level())
+//!             .log_file(log_file.as_deref())      // --log FILE
+//!             .threads(threads)
+//!             .inputs(&paths),
+//!     )
+//!     .unwrap_or_else(|e| {
+//!         eprintln!("mmkt: error: {e}");
+//!         std::process::exit(1)
+//!     });
+//!     // After init, every error goes to run.fail: the guard can't see an Err returned from
+//!     // main, and would print "done".
+//!     if let Err(e) = count(&paths) {
+//!         run.fail(e); // prints "mmkt failed after …" then "mmkt: error: …", exits 1
+//!     }
+//! } // dropping `run` prints "mmkt done in …"
+//!
+//! fn count(paths: &[&str]) -> std::io::Result<()> {
+//!     step!("counting k-mers");
+//!     let total = std::fs::metadata(paths[0])?.len();
+//!     let p = log::progress("counting", Some(total), Unit::Bytes);
+//!     let reader = p.reader(std::fs::File::open(paths[0])?); // counts bytes as they are read
+//!     // ... or from any thread: p.add(bytes), once per chunk
+//! #   drop(reader);
+//!     p.finish();
+//!     detail!("k = {}, minimiser {}", 31, 15); // -v
+//!     warn!("{} sequences in the BED are not in the input", 3);
+//!     Ok(())
 //! }
-//! Ok(())             // dropping `run` prints "mmkt done in …"
-//! # }
 //! ```
 //!
 //! **Levels:** quiet (`-q`, `MM_LOG=quiet`): warnings and errors only, and the summary of a run
@@ -60,6 +69,8 @@
 //! the program calls `init`.
 //!
 //! **Exits:** `std::process::exit` skips the guard's summary. Use [`Run::fail`] or [`Run::exit`].
+//! The guard can't see an `Err` returned from `main` (it would print `done`), so send every error
+//! after `init` to [`Run::fail`].
 //! A broken pipe on stdout (`| head`) is not an error: call `run.exit(0)`.
 
 pub mod fmt;
@@ -166,6 +177,7 @@ pub struct Config<'a> {
     threads: Option<usize>,
     inputs: Vec<PathBuf>,
     provenance: Option<&'a Provenance>,
+    no_provenance: bool,
     data_to_stdout: bool,
 }
 
@@ -183,6 +195,7 @@ impl<'a> Config<'a> {
             threads: None,
             inputs: Vec::new(),
             provenance: None,
+            no_provenance: false,
             data_to_stdout: false,
         }
     }
@@ -212,9 +225,10 @@ impl<'a> Config<'a> {
         self
     }
 
-    /// The number of threads, for the start line.
+    /// The number of threads, for the start line. 0, a tool's `-j 0` meaning "the default",
+    /// shows as [`crate::default_threads`].
     pub fn threads(mut self, n: usize) -> Self {
-        self.threads = Some(n);
+        self.threads = Some(if n == 0 { crate::default_threads() } else { n });
         self
     }
 
@@ -241,6 +255,14 @@ impl<'a> Config<'a> {
     /// tool, version, git commit, command line and inputs, when there is a log file.
     pub fn provenance(mut self, prov: &'a Provenance) -> Self {
         self.provenance = Some(prov);
+        self
+    }
+
+    /// The tool's `--no-provenance`: the run log file starts without the record that [`init`]
+    /// would build (`MM_NO_PROVENANCE` does the same). A record given with
+    /// [`provenance`](Self::provenance) follows its own [`Provenance::off`].
+    pub fn no_provenance(mut self, yes: bool) -> Self {
+        self.no_provenance = yes;
         self
     }
 
@@ -386,22 +408,11 @@ pub fn init(cfg: Config<'_>) -> io::Result<Run> {
         })?),
         None => None,
     };
-    let mut record = None;
-    if file.is_some() {
-        let owned;
-        let prov = match cfg.provenance {
-            Some(p) => p,
-            None => {
-                owned = Provenance::new(cfg.tool, cfg.version, cfg.git)
-                    .args(std::env::args_os().skip(1))
-                    .inputs(&cfg.inputs);
-                &owned
-            }
-        };
-        if prov.is_on() {
-            record = Some(prov.table_line());
-        }
-    }
+    let record = if file.is_some() {
+        log_record(&cfg)
+    } else {
+        None
+    };
     let file = file.map(|f| Box::new(f) as logger::Sink);
     let logger = Logger::new(
         setup,
@@ -523,9 +534,31 @@ fn stop_ticker() {
     }
 }
 
+/// The provenance record that starts the run log file: the tool's own, or one built from the
+/// config; `None` when provenance is off.
+fn log_record(cfg: &Config<'_>) -> Option<String> {
+    let owned;
+    let prov = match cfg.provenance {
+        Some(p) => p,
+        None if cfg.no_provenance => return None,
+        None => {
+            owned = Provenance::new(cfg.tool, cfg.version, cfg.git)
+                .args(std::env::args_os().skip(1))
+                .inputs(&cfg.inputs);
+            &owned
+        }
+    };
+    prov.is_on().then(|| prov.table_line())
+}
+
 /// The guard from [`init`]. Dropping it prints the summary: `TOOL done in 5m10s · CPU 1h02m
 /// (12.0 cores) · peak memory 8.4 GB` (wall time only on Windows), or `TOOL failed after …` if
 /// the thread is panicking.
+///
+/// The guard can't tell an `Err` returned from `main` from success: after [`init`], send every
+/// error to [`Run::fail`]. A panic gives `failed after …` only with `panic = "unwind"`: under
+/// `panic = "abort"` (mmio's and the mm* tools' release profile) the process ends at the panic
+/// message, before any guard is dropped.
 #[must_use = "the summary is printed when the guard is dropped: keep it until the end of main"]
 #[derive(Debug)]
 pub struct Run {
@@ -582,6 +615,37 @@ impl std::fmt::Debug for Logger {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Review 2: a tool's `-j 0` ("the default") showed as `0 threads` on the start line.
+    #[test]
+    fn threads_0_is_the_default_count() {
+        let c = Config::new("t", "1.0");
+        assert_eq!(c.clone().threads(0).threads, Some(crate::default_threads()));
+        assert_eq!(c.clone().threads(3).threads, Some(3));
+        assert_eq!(c.threads, None);
+    }
+
+    /// Review 2: the run log file's record ignored the tool's `--no-provenance`.
+    #[test]
+    fn run_log_record_follows_no_provenance() {
+        let c = Config::new("t", "1.0");
+        if crate::enabled() {
+            let r = log_record(&c).unwrap();
+            assert!(r.starts_with(r#"#mm {"tool":"t","version":"1.0","#), "{r}");
+        } else {
+            assert_eq!(log_record(&c), None, "MM_NO_PROVENANCE is set here");
+        }
+        assert_eq!(log_record(&c.clone().no_provenance(true)), None);
+        assert_eq!(log_record(&c.clone().no_provenance(false)), log_record(&c));
+        // the tool's own record follows its own switch
+        let off = Provenance::new("t", "1.0", None).off(true);
+        assert_eq!(log_record(&c.clone().provenance(&off)), None);
+        let on = Provenance::new("t", "1.0", None);
+        assert_eq!(
+            log_record(&c.provenance(&on).no_provenance(true)),
+            on.is_on().then(|| on.table_line())
+        );
+    }
 
     #[test]
     fn mm_log_against_flags() {
