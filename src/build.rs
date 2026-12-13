@@ -218,7 +218,13 @@ mod tests {
             g.commit
         );
         let has = |end: &str| g.watch.iter().any(|p| p.ends_with(end));
-        assert!(has(".git/HEAD") && has("logs/HEAD"), "{:?}", g.watch);
+        // HEAD is .git/HEAD, or .git/worktrees/NAME/HEAD in a linked worktree (`git worktree
+        // add`), where this test failed although emit_git watched the right file
+        let head = g
+            .watch
+            .iter()
+            .any(|p| p.file_name().is_some_and(|f| f == "HEAD") && !p.ends_with("logs/HEAD"));
+        assert!(head && has("logs/HEAD"), "{:?}", g.watch);
         assert!(has("Cargo.toml") && has("Cargo.lock"), "{:?}", g.watch);
         assert!(g.watch.iter().all(|p| p.exists()));
     }
