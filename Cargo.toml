@@ -5,7 +5,7 @@ name = "mm-io"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
-description = "Shared output conventions for the mm* genomics tools: a provenance line in every output, and (later) one compressed-output writer"
+description = "Shared output conventions for the mm* genomics tools: a provenance line in every output, and one parallel BGZF writer"
 license = "MIT"
 include = ["/src", "/docs", "/Cargo.toml", "/Cargo.lock", "/README.md", "/LICENSE", "/CHANGELOG.md"]
 repository = "https://github.com/ARU-life-sciences/mmio"
@@ -20,6 +20,8 @@ name = "mmio"
 # Keep this crate tiny: every mm* tool depends on it. xxh3 is for the input fingerprints (mmft
 # already uses it). JSON is written by hand; no serde.
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
+# The BGZF writer (feature `bgzf`): libdeflate, built from C by libdeflate-sys, as in mmft.
+libdeflater = { version = "1.25", optional = true }
 # The shared -v/-q/--log flags for the run log (mmio::log::LogArgs); off by default.
 clap = { version = "4.5", optional = true, default-features = false, features = ["std", "derive"] }
 
@@ -28,7 +30,15 @@ clap = { version = "4.5", optional = true, default-features = false, features = 
 libc = "0.2"
 
 [features]
+# mmio::bgzf, the shared BGZF writer. Off by default, so a tool that only writes the provenance
+# record builds no C.
+bgzf = ["dep:libdeflater"]
+# mmio::log::LogArgs, the shared logging flags for clap-based tools.
 clap = ["dep:clap"]
+
+[dev-dependencies]
+# an independent gzip reader for the BGZF tests
+flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 
 [package.metadata.docs.rs]
 all-features = true
@@ -38,3 +48,8 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 debug = "line-tables-only"
+
+# Dependencies optimised in mmio's own debug builds: the BGZF tests compress and decode tens of
+# MB, which takes 10x longer unoptimised. Crates that depend on mmio use their own profiles.
+[profile.dev.package."*"]
+opt-level = 3

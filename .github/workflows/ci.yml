@@ -1,5 +1,5 @@
 # CI: runs on every push to main and on every pull request.
-#   - cargo test on Linux and macOS (Apple silicon and Intel)
+#   - cargo test on Linux and macOS (Apple silicon and Intel), with default and all features
 #   - a check with all features
 #   - a check with Rust 1.88, the rust-version in Cargo.toml
 #   - a check on Windows with all features (some mm* tools release for Windows)
@@ -41,6 +41,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Test
         run: cargo test --locked --no-fail-fast
+      - name: Test with all features (the BGZF writer)
+        run: cargo test --locked --no-fail-fast --all-features
 
   features:
     name: feature combinations
@@ -65,6 +67,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Check
         run: cargo check --locked
+      - name: Check with all features
+        run: cargo check --locked --all-features
 
   windows:
     name: check on Windows (all features)

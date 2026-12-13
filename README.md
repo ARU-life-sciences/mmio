@@ -10,7 +10,7 @@ version, git commit, command line and input fingerprints, as one line of JSON in
 comment syntax (`#mm {json}` for tables and GFF3, `##mm={json}` for VCF, `@PG` + `@CO` for SAM).
 It goes into files (`-o FILE`, or stdout redirected to an empty file), never into a pipe or the
 terminal, and it is deterministic, so reruns stay byte-identical. `--no-provenance` or `MM_NO_PROVENANCE=1`
-turns it off. **Step 2 (later):** one shared compressed-output writer.
+turns it off.
 
 ```rust
 let prov = mmio::provenance!()
@@ -27,7 +27,18 @@ if prov.wanted(cli.output.as_deref()) {
 fn main() { mmio::build::emit_git(); }
 ```
 
-The format, its reasons, and the API are in [`docs/CONVENTIONS.md`](docs/CONVENTIONS.md).
+**Step 2 (implemented for 0.2.0):** one shared BGZF writer, `mmio::bgzf::ParWriter`, behind the
+`bgzf` feature (`mm-io = { version = "0.2", features = ["bgzf"] }`; libdeflate, built from C). It
+compresses on worker threads, its output is the same at any thread count (and byte-identical to
+mmft 0.7.1's), and htslib can index it. `bench/bgzf/` holds the benchmark that chose it.
+
+```rust
+let mut w = mmio::bgzf::ParWriter::new(std::fs::File::create("out.fa.gz")?, threads, 6);
+w.write_all(b">chr1\nACGT\n")?;
+w.finish()?;   // the last block and the EOF marker; reports write errors
+```
+
+The formats, their reasons, and the API are in [`docs/CONVENTIONS.md`](docs/CONVENTIONS.md).
 
 ## Run logging
 
@@ -67,6 +78,9 @@ shows every line type. The rules are in "Run logging" in
 Python's `json` module as an independent parser), fingerprints at the 1 MiB boundaries, the
 files-only rule and the opt-outs through `examples/demo.rs`, and determinism. Run it in full: the
 CLI tests refuse an out-of-date `demo` binary, which `cargo test --test cli` alone doesn't rebuild.
+`cargo test --all-features` adds the BGZF writer's tests (`tests/bgzf.rs`): round trips through an
+independent gzip reader (flate2), block structure and CRCs, the same bytes at any thread count,
+write size or flush, EOF only after `finish`, and write errors.
 
 The run log is tested in two layers: unit tests in `src/log/` drive the logger with a clock moved
 by hand and a fixed terminal decision (number formats, levels and `MM_LOG`, the 30 s file

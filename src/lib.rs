@@ -24,7 +24,9 @@
 //! Readers of mm* output skip the record with [`is_record_line`]. The tool's `build.rs` can add
 //! the git commit with [`build::emit_git`].
 //!
-//! Step 2 (later): one shared compressed-output writer.
+//! Step 2: one shared compressed-output writer, [`bgzf::ParWriter`], behind the `bgzf` feature
+//! (`mm-io = { version = "0.2", features = ["bgzf"] }`), with [`default_threads`] for the
+//! thread count.
 //!
 //! Run logging for every mm* tool (start line, steps, progress, summary) is in [`log`].
 
@@ -32,6 +34,8 @@
 // `unsafe_only_in_usage_rs`, keeps it there). `deny` rather than `forbid` so that module can opt out.
 #![deny(unsafe_code)]
 
+#[cfg(feature = "bgzf")]
+pub mod bgzf;
 pub mod build;
 mod fingerprint;
 mod json;
@@ -57,6 +61,22 @@ macro_rules! provenance {
             ::core::option_env!("MMIO_GIT"),
         )
     };
+}
+
+/// Threads to use when a tool's `-j`/`--threads` is 0 or not given: `LSB_DJOB_NUMPROC` (the
+/// cores LSF gave the job) when it is set, else the cores available, at most 8.
+pub fn default_threads() -> usize {
+    threads_from(
+        std::env::var("LSB_DJOB_NUMPROC").ok().as_deref(),
+        std::thread::available_parallelism().ok().map(|n| n.get()),
+    )
+}
+
+fn threads_from(lsf: Option<&str>, cores: Option<usize>) -> usize {
+    match lsf.and_then(|s| s.trim().parse::<usize>().ok()) {
+        Some(n) => n.max(1),
+        None => cores.map_or(1, |n| n.min(8)),
+    }
 }
 
 /// False when `MM_NO_PROVENANCE` is set to anything but empty or `0`.
@@ -145,5 +165,17 @@ mod tests {
                 .join("Cargo.toml")
                 .as_path()
         )));
+    }
+
+    #[test]
+    fn default_threads_from_lsf_else_cores_up_to_8() {
+        assert_eq!(threads_from(Some("16"), Some(4)), 16);
+        assert_eq!(threads_from(Some(" 3 "), Some(64)), 3);
+        assert_eq!(threads_from(Some("0"), Some(64)), 1);
+        assert_eq!(threads_from(Some("lots"), Some(64)), 8);
+        assert_eq!(threads_from(None, Some(64)), 8);
+        assert_eq!(threads_from(None, Some(2)), 2);
+        assert_eq!(threads_from(None, None), 1);
+        assert!(default_threads() >= 1);
     }
 }

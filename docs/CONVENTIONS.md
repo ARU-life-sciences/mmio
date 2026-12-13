@@ -3,8 +3,8 @@
 *2026-12-08. Section 1 is agreed with the user and implemented in mmio 0.1.0: a separate crate
 (published as `mm-io`, because `mmio` on crates.io is an unrelated crate; the library is still
 `mmio`), the record on by default, written into files only (not pipes or the terminal). The VCF and
-GFF3 forms were changed from the first draft after testing downstream readers. Section 3 is still
-a plan.*
+GFF3 forms were changed from the first draft after testing downstream readers. Section 3, the
+shared BGZF writer, is implemented for 0.2.0 (2026-12-13).*
 
 ## 1. The provenance record
 
@@ -155,13 +155,47 @@ opt-outs keep working.
 - Errors name the file and line number. Exit status is 0 on success, 1 on an error, 2 on a usage error (clap's default).
 - Help: `TOOL help COMMAND`, `TOOL COMMAND --help`, and `--version`.
 
-## 3. Step 2, later: one compressed-output writer
+## 3. One compressed-output writer (`mmio::bgzf`, the `bgzf` feature)
 
-mmft (`src/io/{bgzf,gzip,output}.rs`) and mmst (`src/bgzf.rs`) each have a multi-threaded BGZF
-writer. **Benchmark them first** (the memory `bgzf-writer-benchmark`): same data, same level,
-1/4/8/16 threads, in one `bq` job with frozen binaries. Record wall and CPU time, peak RSS and
-size, and check that htslib can read and index both. Move the faster one into mmio. mmft and mmst
-then switch at their next releases.
+mmft and mmst each had a multi-threaded BGZF writer. They were benchmarked first (`bench/bgzf/`,
+LSF jobs 546734 and 608118; 1.9 GB FASTQ and 1.09 Gb FASTA, levels 1 and 6, 1-16 threads): at
+level 6, mmst's (flate2 on zlib-rs) took 1.5-2.0x the time of mmft's `ParWriter` (libdeflate) for
+the same size, and zflate, a pure-Rust libdeflate, 1.1-1.6x libdeflate's CPU. The user chose mmft's
+writer with libdeflate (2026-12-12). It is now `mmio::bgzf`, behind the `bgzf` feature (off by
+default, so tools that only write the provenance record build no C):
+
+```toml
+mm-io = { version = "0.2", features = ["bgzf"] }
+```
+
+```rust
+let mut w = mmio::bgzf::ParWriter::new(File::create(path)?, threads, level);  // threads 0: default
+w.write_all(&bytes)?;
+w.finish()?;                    // the last block and the EOF marker; reports write errors
+```
+
+- **Output** is the same for any number of threads and however the data is split into writes
+  or flushed: every block holds 0xff00 bytes but the last. It is byte-identical to mmft 0.7.1's
+  `ParWriter` at the same level, so mmft's `.gz` output does not change when it switches.
+- **Levels** are libdeflate's, 0-12 (higher means 12); 6 is the default. mmst's `-l` meant
+  zlib-rs levels 0-9: they give the same sizes within 0.2%, except level 1, where zlib-rs writes
+  62-70% larger files than libdeflate. mmst's level-1 output shrinks when it switches.
+- **Finishing:** `finish()` writes the EOF marker. A writer dropped without it still writes all
+  the data but no EOF, so htslib reports the file as possibly truncated, and a writer whose
+  compression thread died never writes EOF. A write error comes back from a later `write` or
+  from `finish()`; writing after `finish()` is an error.
+- **In memory:** `Compressor` (one per thread: it keeps libdeflate's tables), `Compressor::block`
+  for one block (BAM packs whole records into blocks), and `compress(data, level, out)`, for tools
+  with their own parallel pipeline (mmst compresses each CRAM container's text where it decodes
+  it). End the file with `EOF`.
+- **Threads:** `mmio::default_threads()` is `LSB_DJOB_NUMPROC`, else the cores, at most 8 (as mmft).
+- **Changes from mmft 0.7.1:** job buffers are recycled; workers take jobs from a condition-variable
+  queue (behind a mutex, one descheduled worker could stall the rest); writing after `finish()`
+  returns an error instead of panicking. In the gate run (LSF job 189355) it was 9-25% faster
+  than mmft's at level 1 on FASTQ and the same at level 6 within the node's noise; at level 1
+  with 8-16 threads a libdeflate harness was still 10-16% faster (`bench/bgzf/README.md`).
+- **Not here (yet):** plain gzip and zstd output, writing a `.gzi` alongside, and readers; they
+  stay in mmft. mmft and mmst switch to `mmio::bgzf` at their next releases.
 
 ## 4. Run logging
 

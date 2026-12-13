@@ -1,7 +1,18 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 (unreleased)
 
+- `mmio::bgzf`, behind the new `bgzf` feature (off by default): the one BGZF writer for the mm*
+  tools, moved from mmft 0.7.1 after a benchmark against mmst's writer (`bench/bgzf/`).
+  `ParWriter` compresses on worker threads with libdeflate and writes blocks in order; its output
+  is the same for any thread count, write size or flush, and byte-identical to mmft 0.7.1's.
+  `Compressor`, `compress` and `EOF` are for blocks in memory.
+- Changes from mmft's writer: job buffers recycled, and a condition-variable job queue (with a
+  channel shared behind a mutex, one descheduled worker could stall the rest): 9-25% faster than
+  mmft's at level 1 on FASTQ, the same at level 6 (LSF job 189355, `bench/bgzf/`). Also an error
+  instead of a panic when writing after `finish()`, and no EOF marker if a compression thread died.
+- `mmio::default_threads()`: `LSB_DJOB_NUMPROC`, else the cores, at most 8.
+- CI runs the tests with all features too, and checks them with Rust 1.88.
 - Run logging for every mm* tool, in `mmio::log` (see "Run logging" in `docs/CONVENTIONS.md`): a
   start line (tool, version, subcommand, UTC start time, threads, inputs with sizes); steps as
   `TOOL [h:mm:ss] …`; details (`-v`) and debug lines (`-vv`); `TOOL: warning: …`; and a summary
@@ -20,6 +31,7 @@
   tool's arguments. New dependency `libc`, on Unix only, for `getrusage`; the crate now denies
   (rather than forbids) `unsafe_code`, so that one call can opt out.
 - Fixed the test `matches_git_for_this_repository`, which failed in a linked git worktree.
+
 
 ## 0.1.0 (Rostranthera)
 
