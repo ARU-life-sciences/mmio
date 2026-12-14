@@ -62,6 +62,13 @@ Level 6, run 2, wall seconds (FASTA 1.09 GB / FASTQ 1.92 GB):
   At level 1 zflate matches libdeflate on FASTQ (0.96-1.03x CPU) and takes 1.1-1.5x on FASTA.
 - **Level 1 in mmst** is zlib-rs's quick deflate: 62-70% larger output (ratio 1.71 vs 2.90 on
   FASTA), so its speed there is not comparable.
+- **In mmst itself** (after the move, LSF job 199681, node-13-23, 6 threads; mmst's table:
+  `/lustre/scratch122/tol/teams/blaxter/users/mb39/mmst/mmio02/v1.fastq_gz.tsv`): a 4.1 GB raw
+  Hi-C CRAM to a FASTQ.gz pair, compressed on the decode workers with `mmio::bgzf::compress`. At
+  matched output size, libdeflate level 1 (R1 3.32 GB) took about 18% less wall and CPU time than
+  zlib-rs level 3 (3.30 GB; means of 2 runs, 13-22% between them). At the same level number
+  libdeflate's files are smaller (5% at level 3, 38% at level 1) and take 10-32% longer. So in a
+  real tool, with decoding sharing the cores, the gain is well below this harness's 1.5-2.0x.
 - **Threading design** (mmft's `ParWriter` against `ldf`, the same libdeflate): equal at level 6
   (0.89-1.16x). At level 1 on FASTQ with 8-16 threads `ParWriter` stops at about 0.9 GB/s of input
   (2.2 s) while `ldf` reaches 1.7 GB/s, so something serial in it (its feeding thread copies

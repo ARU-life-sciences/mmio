@@ -70,7 +70,8 @@ progress line is redrawn in place; in a file or pipe (an LSF `.err`) it is a new
 it). A tool that writes data to stdout says so with `.data_to_stdout(..)`, and then shows no
 progress when its data is on the same terminal. Under `-q` a failed run still prints its summary
 before the error. The shared flags are
-`mmio::log::LogArgs`, behind the optional `clap` feature. Library code may log details and
+`mmio::log::LogArgs` (or `LongLogArgs`, without `-v`/`-q`, for tools whose subcommands use
+those letters), behind the optional `clap` feature. Library code may log details and
 progress, which print nothing until the program calls `init`. `cargo run --example log_demo`
 shows every line type. The rules are in "Run logging" in
 [`docs/CONVENTIONS.md`](docs/CONVENTIONS.md).

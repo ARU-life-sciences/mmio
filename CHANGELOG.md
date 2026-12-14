@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+From the first tools to adopt 0.2 (mmbt, mmft, mmhm, mmkt, mmst):
+
+- `init` refuses a `--log FILE` that is the same file as one of the inputs (also through a
+  symlink or hard link) instead of truncating it. In mmbt a flag clash had made the input path
+  the log path, and the input was emptied before it was read.
+- `mmio::log::LongLogArgs` (feature `clap`): `--verbose`, `--quiet` and `--log FILE` without the
+  short forms, for tools whose subcommands use `-v` or `-q` for something else (mmft, mmbt, mmst).
+- CONVENTIONS: an explicit clap id for a tool's own `--log`; `run.fail` and errors that already
+  print their source; what `.threads(0)` shows; counting progress when the input is decoded from
+  a memory map; mmst's real-data BGZF numbers (about 18% faster at matched output size).
+
 ## 0.2.0 (Halfordia)
 
 - `mmio::bgzf`, behind the new `bgzf` feature (off by default): the one BGZF writer for the mm*

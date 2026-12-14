@@ -160,7 +160,11 @@ opt-outs keep working.
 mmft and mmst each had a multi-threaded BGZF writer. They were benchmarked first (`bench/bgzf/`,
 LSF jobs 546734 and 608118; 1.9 GB FASTQ and 1.09 Gb FASTA, levels 1 and 6, 1-16 threads): at
 level 6, mmst's (flate2 on zlib-rs) took 1.5-2.0x the time of mmft's `ParWriter` (libdeflate) for
-the same size, and zflate, a pure-Rust libdeflate, 1.1-1.6x libdeflate's CPU. The user chose mmft's
+the same size, and zflate, a pure-Rust libdeflate, 1.1-1.6x libdeflate's CPU. In mmst itself (LSF job 199681, a 4.1 GB raw Hi-C CRAM to a pair of FASTQ.gz, 6 threads,
+compressing on the decode workers) the gain was smaller: at matched output size, libdeflate level 1
+(R1 3.32 GB) took about 18% less wall and CPU time than zlib-rs level 3 (3.30 GB; means of 2 runs,
+13-22% between them). At the same level number libdeflate writes smaller files (5% at level 3, 38%
+at level 1) and takes 10-32% longer. The decompressed FASTQ was identical (md5). The user chose mmft's
 writer with libdeflate (2026-12-12). It is now `mmio::bgzf`, behind the `bgzf` feature (off by
 default, so tools that only write the provenance record build no C):
 
@@ -249,7 +253,9 @@ wins over it. An unknown `MM_LOG` value is ignored with a warning.
 - **Units:** bytes of input wherever the size is known, giving a percentage, a rate and the time
   left. For gzip, BGZF or zstd input, count compressed bytes: wrap the `File` in the counting
   reader *before* the decoder. With several inputs the total is their sum. When the total is
-  unknown (stdin, a pipe), a count and a rate.
+  unknown (stdin, a pipe), a count and a rate. When the input library decodes from a memory map
+  (`mmft::io::input::open` on a plain gzip file), no reader sits below the decoder: count the
+  decoded bytes and give no total for compressed input (as mmhm does).
 - **On a terminal:** one line, redrawn in place twice a second, cut to the width (`COLUMNS`,
   else 80; shells seldom export `COLUMNS`) and drawn with the terminal's line wrap off
   (`\x1b[?7l` … `\x1b[?7h`), so a narrower terminal or pane cuts it rather than wrapping it. It
@@ -284,7 +290,9 @@ stamped with the clock time (UTC) and the elapsed time:
 
 The first line is the provenance record (section 1), left out under `MM_NO_PROVENANCE` or the
 tool's `--no-provenance`, which it passes to `Config::no_provenance` (or with its own record,
-`.provenance(&prov)`). Progress lines go into the file every 30 s even when stderr is a terminal,
+`.provenance(&prov)`). `init` refuses a `--log FILE` that is the same file as one of the inputs
+given to `.input`/`.inputs` (also through a symlink or a hard link), rather than truncating it:
+a flag clash once made mmbt's input path the log path. Progress lines go into the file every 30 s even when stderr is a terminal,
 quiet, or has progress off (`MM_PROGRESS=never`, data on the terminal), so the file is the same
 whatever the terminal settings. This generalises cdet's `PREFIX.log`.
 
@@ -327,7 +335,13 @@ run.exit(0);                                // summary and exit (e.g. after a br
 
 - **Shared flags:** with the `clap` feature, `mmio::log::LogArgs` (`-v/--verbose` counted,
   `-q/--quiet`, `--log FILE`, all global) to `#[command(flatten)]` into each tool. Tools whose
-  `--quiet` or `--verbose` means something now map it onto these.
+  `--quiet` or `--verbose` means something now map it onto these. A tool whose subcommands
+  already use `-v` or `-q` for something else keeps that meaning, since clap won't let a global
+  flag share the letter: mmft (`grep -v`, `trim -q`), mmbt (`filter -v`, as bedtools) and mmst
+  (`-q`, samtools' MAPQ filter). It flattens `mmio::log::LongLogArgs` instead (`--verbose`,
+  `--quiet`, `--log FILE`). A tool that defines its own flags gives `--log` the explicit clap id
+  `log`: a field named `file` takes the id `file`, which a positional input often has too, and
+  `Command::debug_assert` does not catch a duplicate id across flattened `Args` (clap 4.5).
 - **Library code never prints on its own and never calls `init`.** Before `init`, `step!`,
   `detail!`, `debug!` and progress do nothing, and `warn!` prints `CRATE: warning: …` (CRATE is
   the package that wrote it). So mmkt using mmft as a library gets no mmft output unless mmkt
@@ -339,7 +353,12 @@ run.exit(0);                                // summary and exit (e.g. after a br
   returned from `main` (it would print `done`), so after `init` every error goes to
   `run.fail`: do the work in a function and match its result. Under `panic = "abort"`, the
   mm* release profile, a panic ends the run at the panic message, with no summary.
-- **Threads:** `.threads(n)` takes the tool's `-j` value; 0 shows as `mmio::default_threads()`.
+- **Error text:** `run.fail` prints `{err:#}`, so an `anyhow` error shows its whole chain. An
+  error whose `Display` already includes its source (thiserror's `"{path}: {source}"` with
+  `#[source]`) would then show the source twice: pass `e.to_string()` instead (mmkt).
+- **Threads:** `.threads(n)` takes the number of threads the tool will use. 0 shows as
+  `mmio::default_threads()` (`LSB_DJOB_NUMPROC`, else the cores up to 8), which is right only
+  for a tool with that default: mmkt, which uses all cores by default, passes its own number.
 - **Cost:** a progress `add` is one relaxed atomic add; the counting reader does one per `read`.
   Macros check one atomic before formatting anything. One ticker thread serves all progress
   handles, started with the first. Measured with `examples/log_bench.rs` (LSF job 189695, a
