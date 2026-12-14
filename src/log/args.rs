@@ -52,6 +52,64 @@ impl LogArgs {
     }
 }
 
+/// [`LogArgs`] without the short forms: `--verbose` (twice for debug), `--quiet` and
+/// `--log FILE`, global as well. For a tool whose subcommands already use `-v` or `-q` for
+/// something else (`grep -v` and bedtools' `-v` invert, `trim -q` is a quality cutoff,
+/// samtools' `-q` a MAPQ filter), which clap won't let a global `-v`/`-q` share.
+///
+/// ```
+/// use clap::{Parser, Subcommand};
+/// use mmio::log::LongLogArgs;
+///
+/// #[derive(Parser)]
+/// struct Cli {
+///     #[command(flatten)]
+///     log: LongLogArgs,
+///     #[command(subcommand)]
+///     cmd: Cmd,
+/// }
+/// #[derive(Subcommand)]
+/// enum Cmd {
+///     Grep {
+///         /// Keep the records that don't match
+///         #[arg(short = 'v')]
+///         invert: bool,
+///     },
+/// }
+///
+/// let cli = Cli::parse_from(["mmx", "grep", "-v", "--verbose"]);
+/// assert!(matches!(cli.cmd, Cmd::Grep { invert: true }));
+/// assert_eq!(cli.log.level(), mmio::log::Level::Verbose);
+/// ```
+#[derive(clap::Args, Clone, Debug, Default, PartialEq, Eq)]
+pub struct LongLogArgs {
+    /// More on stderr: --verbose adds details (settings, per-file numbers, decisions), twice
+    /// debug output
+    #[arg(long = "verbose", action = clap::ArgAction::Count, global = true)]
+    pub verbose: u8,
+
+    /// Only warnings and errors on stderr
+    #[arg(long = "quiet", global = true, conflicts_with = "verbose")]
+    pub quiet: bool,
+
+    /// Also write a run log to FILE: everything at debug level, with clock times
+    #[arg(id = "log", long = "log", value_name = "FILE", global = true)]
+    pub file: Option<PathBuf>,
+}
+
+impl LongLogArgs {
+    /// The level for stderr: from `--quiet`/`--verbose`, else `MM_LOG`, else normal (see
+    /// [`Level::from_flags`]).
+    pub fn level(&self) -> Level {
+        Level::from_flags(self.verbose, self.quiet)
+    }
+
+    /// The `--log` file, for [`Config::log_file`](super::Config::log_file).
+    pub fn file(&self) -> Option<&Path> {
+        self.file.as_deref()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -99,6 +157,54 @@ mod tests {
         let e = parse(&["-q", "-v"]).unwrap_err();
         assert_eq!(e.kind(), clap::error::ErrorKind::ArgumentConflict);
         assert!(parse(&["--log"]).is_err());
+    }
+
+    /// mmft, mmbt and mmst (2026-12-14): subcommands with their own `-v`/`-q` can't take the
+    /// global short flags, but can take the long-only ones.
+    #[test]
+    fn long_only_flags_leave_v_and_q_to_subcommands() {
+        #[derive(Parser, Debug)]
+        #[command(name = "mmx")]
+        struct Cli {
+            #[command(flatten)]
+            log: LongLogArgs,
+            #[command(subcommand)]
+            cmd: Sub,
+        }
+        #[derive(Subcommand, Debug, PartialEq)]
+        enum Sub {
+            Grep {
+                #[arg(short = 'v')]
+                invert: bool,
+                file: Option<PathBuf>,
+            },
+            Trim {
+                #[arg(short = 'q')]
+                quality: Option<u8>,
+            },
+        }
+        Cli::command().debug_assert();
+        let p =
+            |args: &[&str]| Cli::try_parse_from(std::iter::once("mmx").chain(args.iter().copied()));
+        let c = p(&["grep", "-v", "--verbose", "--verbose", "x.fa"]).unwrap();
+        assert_eq!(
+            c.cmd,
+            Sub::Grep {
+                invert: true,
+                file: Some("x.fa".into())
+            }
+        );
+        assert_eq!(c.log.level(), Level::Debug);
+        let c = p(&["--quiet", "trim", "-q", "20", "--log", "r.log"]).unwrap();
+        assert_eq!(c.cmd, Sub::Trim { quality: Some(20) });
+        assert_eq!(c.log.level(), Level::Quiet);
+        assert_eq!(c.log.file(), Some(Path::new("r.log")));
+        // no short forms, and the same conflict as LogArgs
+        assert!(p(&["-q", "trim"]).is_err());
+        assert_eq!(
+            p(&["--quiet", "--verbose", "trim"]).unwrap_err().kind(),
+            clap::error::ErrorKind::ArgumentConflict
+        );
     }
 
     #[test]

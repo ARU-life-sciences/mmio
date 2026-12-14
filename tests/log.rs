@@ -326,6 +326,51 @@ fn unwritable_log_file_is_an_error_before_anything_is_logged() {
     );
 }
 
+/// mmbt's finding (2026-12-14): a flag clash made the input path the `--log` path, and `init`
+/// truncated the input before it was read. Now `init` refuses, by name, through a symlink and
+/// through a hard link, and the input is left as it was.
+#[test]
+fn log_file_that_is_an_input_is_refused_and_left_alone() {
+    let i = input("log_is_input");
+    let other = input("log_is_input_other");
+    let mut same: Vec<PathBuf> = vec![i.clone()];
+    #[cfg(unix)]
+    {
+        let sym = tmp("log_is_input.sym");
+        let hard = tmp("log_is_input.hard");
+        let _ = std::fs::remove_file(&sym);
+        let _ = std::fs::remove_file(&hard);
+        std::os::unix::fs::symlink(&i, &sym).unwrap();
+        std::fs::hard_link(&i, &hard).unwrap();
+        same.extend([sym, hard]);
+    }
+    for log in &same {
+        let (o, err) = run(demo().arg("--log").arg(log).arg(&other).arg(&i));
+        assert_eq!(o.status.code(), Some(1), "{err}");
+        assert_eq!(err.lines().count(), 1, "{err}");
+        assert!(
+            err.starts_with("log_demo: error: the run log file ")
+                && err.contains(&format!("is also an input ({})", i.display())),
+            "{err}"
+        );
+        assert_eq!(
+            std::fs::read(&i).unwrap(),
+            b"chr1\t0\t10\n",
+            "input changed"
+        );
+    }
+    // a log file that exists but is no input is overwritten as before
+    let log = tmp("log_is_input.log");
+    std::fs::write(&log, "old").unwrap();
+    let (o, err) = run(demo()
+        .args(["--seconds", "0"])
+        .arg("--log")
+        .arg(&log)
+        .arg(&i));
+    assert!(o.status.success(), "{err}");
+    assert!(!std::fs::read_to_string(&log).unwrap().starts_with("old"));
+}
+
 #[test]
 fn failure_prints_the_failed_summary_then_the_error() {
     let i = input("fail");

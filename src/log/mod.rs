@@ -81,7 +81,7 @@ mod usage;
 #[cfg(feature = "clap")]
 mod args;
 #[cfg(feature = "clap")]
-pub use args::LogArgs;
+pub use args::{LogArgs, LongLogArgs};
 
 pub use progress::{CountingReader, Progress};
 
@@ -219,7 +219,8 @@ impl<'a> Config<'a> {
         self
     }
 
-    /// The run log file (`--log FILE`), created (or truncated) by [`init`].
+    /// The run log file (`--log FILE`), created (or truncated) by [`init`], which refuses it when
+    /// it is the same file as one of the [`inputs`](Self::inputs) (an `InvalidInput` error).
     pub fn log_file(mut self, path: Option<&'a Path>) -> Self {
         self.log_file = path;
         self
@@ -388,7 +389,8 @@ pub fn __warn(package: &str, args: std::fmt::Arguments<'_>) {
 /// The returned guard prints the summary when it is dropped, at the end of `main`; keep it in a
 /// variable (`let run = …`, not `let _ = …`).
 ///
-/// Errors: the run log file can't be created, or `init` was called before.
+/// Errors: the run log file is one of the inputs or can't be created, or `init` was called
+/// before.
 pub fn init(cfg: Config<'_>) -> io::Result<Run> {
     if GLOBAL.get().is_some() {
         return Err(io::Error::other("mmio::log::init: logging is already on"));
@@ -402,6 +404,20 @@ pub fn init(cfg: Config<'_>) -> io::Result<Run> {
     let (mut setup, warnings) = Setup::resolve(cfg.tool, cfg.level, term, t0_unix, &env);
     setup.data_on_terminal(cfg.data_to_stdout, io::stdout().is_terminal());
 
+    // creating the log file truncates it: never when it is one of the inputs (a flag clash
+    // that made the input path the log path emptied the input before it was read)
+    if let Some(p) = cfg.log_file
+        && let Some(i) = cfg.inputs.iter().find(|i| same_file(p, i))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "the run log file {} is also an input ({}): not overwriting it",
+                p.display(),
+                i.display()
+            ),
+        ));
+    }
     let file = match cfg.log_file {
         Some(p) => Some(std::fs::File::create(p).map_err(|e| {
             io::Error::new(e.kind(), format!("cannot create {}: {e}", p.display()))
@@ -531,6 +547,29 @@ fn stop_ticker() {
     STOP.store(true, Ordering::Relaxed);
     if let Some(Some(t)) = TICKER.get() {
         t.unpark();
+    }
+}
+
+/// Whether `a` and `b` are the same existing file: the same device and inode on Unix (through
+/// symlinks and hard links), else the same canonical path. `-` (stdin) is no file.
+fn same_file(a: &Path, b: &Path) -> bool {
+    if a.as_os_str() == "-" || b.as_os_str() == "-" {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        match (std::fs::metadata(a), std::fs::metadata(b)) {
+            (Ok(x), Ok(y)) => x.dev() == y.dev() && x.ino() == y.ino(),
+            _ => false,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+            (Ok(x), Ok(y)) => x == y,
+            _ => false,
+        }
     }
 }
 
