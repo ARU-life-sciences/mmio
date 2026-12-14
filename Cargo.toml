@@ -2,7 +2,7 @@
 # "mmio" on crates.io is an unrelated crate, so the package is mm-io; the library keeps the name
 # mmio, so tools write `mmio::provenance!()` after `mm-io = "0.2"` in their Cargo.toml.
 name = "mm-io"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 rust-version = "1.88"
 description = "Shared output conventions for the mm* genomics tools: a provenance line in every output, and one parallel BGZF writer"

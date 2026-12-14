@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.1 (Pseudosenefeldera)
 
 From the first tools to adopt 0.2 (mmbt, mmft, mmhm, mmkt, mmst):
 
